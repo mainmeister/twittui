@@ -1,6 +1,7 @@
 """Unit tests verifying tooltips across all UI elements in TwitTUI."""
 
 import asyncio
+import json
 import os
 import tempfile
 import unittest
@@ -21,9 +22,9 @@ from twittui_form import (
     TwitTUIForm,
     apply_tooltip_to_impl,
     get_widget_tooltip,
-    set_widget_tooltip,
     patch_toga_tooltips,
 )
+from twittui.resources import read_resource_text
 
 
 class TestWidgetTooltipInfrastructure(unittest.TestCase):
@@ -128,6 +129,7 @@ class TestMainFormUITooltips(unittest.TestCase):
             'show_combo': self.form.show_combo,
             'fetch_button': self.form.fetch_button,
             'next_button': self.form.next_button,
+            'all_button': self.form.all_button,
             'search_label': self.form.search_label,
             'search_input': self.form.search_input,
             'search_button': self.form.search_button,
@@ -146,11 +148,6 @@ class TestMainFormUITooltips(unittest.TestCase):
             'stream_button': self.form.stream_button,
             'cancel_button': self.form.cancel_button,
             'close_button': self.form.close_button,
-            'app_id_label': self.form.app_id_label,
-            'app_id_input': self.form.app_id_input,
-            'app_key_label': self.form.app_key_label,
-            'app_key_input': self.form.app_key_input,
-            'test_api_button': self.form.test_api_button,
             'url_label': self.form.url_label,
             'url_prefix': self.form.url_prefix,
             'url_input': self.form.url_input,
@@ -169,7 +166,7 @@ class TestMainFormUITooltips(unittest.TestCase):
             'progress_bar': self.form.progress_bar,
             'readme_cmd': self.form.readme_cmd,
             'apib_cmd': self.form.apib_cmd,
-            'api_key_cmd': self.form.api_key_cmd,
+            'api_docs_cmd': self.form.api_docs_cmd,
         }
 
         for name, widget in expected_widgets.items():
@@ -185,14 +182,13 @@ class TestMainFormUITooltips(unittest.TestCase):
             self.form.show_combo,
             self.form.fetch_button,
             self.form.next_button,
+            self.form.all_button,
             self.form.search_input,
             self.form.search_button,
             self.form.clear_button,
             self.form.date_radio,
             self.form.download_button,
             self.form.stream_button,
-            self.form.app_id_input,
-            self.form.app_key_input,
             self.form.dest_input,
             self.form.dest_button,
             self.form.progress_bar,
@@ -258,8 +254,17 @@ class TestMainFormUITooltips(unittest.TestCase):
     def test_api_documentation_url_in_help_menu(self) -> None:
         """Verify Help menu API documentation command invokes browser with updated URL."""
         with patch("webbrowser.open") as mock_open:
-            self.form.on_open_api_key_url()
+            self.form.on_open_api_docs_url()
             mock_open.assert_called_once_with("https://apidocs.twit.tv/")
+
+    def test_bundled_openapi_spec_renders_in_help_viewer(self) -> None:
+        """Verify the bundled current OpenAPI document can be rendered by the in-app viewer."""
+        spec_text = read_resource_text('openapi.json')
+        self.assertIsNotNone(spec_text)
+        markdown = self.form._openapi_to_markdown(json.loads(spec_text))
+        self.assertIn('GET /api/v1.0/shows', markdown)
+        self.assertIn('200', markdown)
+        self.assertIn('no authentication', markdown.lower())
 
     def test_homepage_url_in_help_menu(self) -> None:
         """Verify Help menu Visit Homepage handler invokes browser with the project homepage URL."""

@@ -16,10 +16,20 @@ class TestShowCatalog(unittest.TestCase):
         limiter.start()
         self.addCleanup(limiter.stop)
 
-    @patch('twittui_form.load_twittui_dotenv')
-    def test_triangulation_in_fallback_catalog(self, _load):
-        with patch.object(self.form, 'get_api_app_id', return_value=''):
-            self.assertIn('Triangulation', self.form.fetch_shows())
+    @patch('twittui_form.requests.get')
+    def test_public_api_catalog_does_not_require_credentials(self, get):
+        get.return_value.status_code = 200
+        get.return_value.json.return_value = {'shows': [{'label': 'Security Now', 'id': 1636}]}
+        self.form._shows_cache = None
+
+        with patch.object(self.form, 'get_api_app_id', return_value=''), \
+                patch.object(self.form, 'get_api_app_key', return_value=''):
+            self.assertIn('Security Now', self.form.fetch_shows())
+        get.assert_called_once_with(
+            'https://api.twit.tv/api/v1.0/shows?page=1&range=1000',
+            headers={'Accept': 'application/json'},
+            timeout=(10, 30),
+        )
 
     @patch('twittui_form.load_twittui_dotenv')
     @patch('twittui_form.requests.get')
@@ -49,7 +59,9 @@ class TestShowCatalog(unittest.TestCase):
         self.assertEqual(self.form.show_ids['Alpha'], 2)
         self.assertIsNone(self.form.show_ids['No ID'])
         get.assert_called_once()
-        self.assertEqual(get.call_args.args[0], 'https://twit.tv/api/v1.0/shows?page=1&range=1000')
+        self.assertEqual(get.call_args.args[0], 'https://api.twit.tv/api/v1.0/shows?page=1&range=1000')
+        self.assertNotIn('app-id', get.call_args.kwargs['headers'])
+        self.assertNotIn('app-key', get.call_args.kwargs['headers'])
 
     @patch('twittui_form.load_twittui_dotenv')
     @patch('twittui_form.requests.get')
@@ -59,8 +71,6 @@ class TestShowCatalog(unittest.TestCase):
         get.return_value.json.return_value = {'shows': [{'label': name, 'id': sid} for name, sid in shows]}
         with patch.object(self.form, 'get_api_app_id', return_value='id'), patch.object(self.form, 'get_api_app_key', return_value='key'):
             self.assertEqual(self.form.fetch_shows(), ['Alpha', 'beta', 'Triangulation', 'zebra'])
-        with patch('twittui_form.DEFAULT_SHOWS', shows), patch.object(self.form, 'get_api_app_id', return_value=''):
-            self.assertEqual(self.form.fetch_shows(), ['Alpha', 'beta', 'zebra'])
 
     @patch('twittui_form.load_twittui_dotenv')
     @patch('twittui_form.requests.get')
@@ -101,6 +111,7 @@ class TestShowCatalog(unittest.TestCase):
         }
         with patch.object(self.form, 'get_api_app_id', return_value='id'), patch.object(self.form, 'get_api_app_key', return_value='key'):
             names = self.form.fetch_shows()
+        self.assertIn('Security Now', names)
         self.assertEqual(self.form.show_active['Security Now'], True)
         self.assertEqual(self.form.show_active['Abby\'s Road'], False)
         self.assertEqual(self.form.show_date_bounds['Security Now'], ('2005-08-18T22:06:55Z', None))
@@ -229,11 +240,10 @@ class TestShowCatalog(unittest.TestCase):
         self.form._set_rate_limit_wait.assert_not_called()
         self.form.close_splash_screen.assert_not_called()
 
-        episodes_job = [j for j in network_jobs[1:] if 'fetch_all' in getattr(j[0], '__name__', '')][0]
-        dates_job = [j for j in network_jobs[1:] if j != episodes_job][0]
+        episodes_job, dates_job = network_jobs[1:3]
 
         # 2. Initial episodes finish -> splash & wait dialog dismiss immediately without waiting for dates
-        episodes_job[1](([{'title': 'SN 1'}], 1))
+        episodes_job[1](episodes_job[0]())
         self.form.close_splash_screen.assert_called_once()
         self.form._set_rate_limit_wait.assert_called_once_with(False)
 
@@ -273,8 +283,7 @@ class TestShowCatalog(unittest.TestCase):
         # Shows API finishes
         network_jobs[0][1](['Security Now'])
 
-        episodes_job = [j for j in network_jobs[1:] if 'fetch_all' in getattr(j[0], '__name__', '')][0]
-        dates_job = [j for j in network_jobs[1:] if j != episodes_job][0]
+        episodes_job, dates_job = network_jobs[1:3]
 
         # Dates finish first -> wait dialog and splash remain open until initial episodes complete
         dates_job[1](('2005-08-18', '2025-03-04'))
@@ -282,7 +291,7 @@ class TestShowCatalog(unittest.TestCase):
         self.form.close_splash_screen.assert_not_called()
 
         # Episodes finish second -> splash & wait dialog dismiss once
-        episodes_job[1](([{'title': 'SN 1'}], 1))
+        episodes_job[1](episodes_job[0]())
         self.form.close_splash_screen.assert_called_once()
         self.form._set_rate_limit_wait.assert_called_once_with(False)
 
@@ -300,7 +309,7 @@ class TestShowCatalog(unittest.TestCase):
                 {'id': str(ep_id), 'label': f'Episode {ep_id}'}
                 for ep_id in range(start, start - 50, -1)
             ]
-            next_link = f'https://twit.tv/api/v1.0/episodes?page={page + 1}' if page < 3 else None
+            next_link = f'https://api.twit.tv/api/v1.0/episodes?page={page + 1}' if page < 3 else None
             return SimpleNamespace(
                 status_code=200,
                 json=lambda: {'count': 150, 'episodes': episodes, '_links': {'next': next_link}},
@@ -334,11 +343,11 @@ class TestShowCatalog(unittest.TestCase):
             json=lambda: {
                 'count': 100,
                 'episodes': [{'id': str(i), 'label': f'Episode {i}'} for i in range(50)],
-                '_links': {'next': 'https://twit.tv/api/v1.0/episodes?page=2'},
+                '_links': {'next': 'https://api.twit.tv/api/v1.0/episodes?page=2'},
             },
         )
         page_two = SimpleNamespace(status_code=503, json=lambda: {})
-        self.form.load_episodes_for_selected_show()
+        self.form.on_all_press(None)
 
         with patch.object(self.form, 'get_api_app_id', return_value='id'), \
              patch.object(self.form, 'get_api_app_key', return_value='key'), \
@@ -369,7 +378,7 @@ class TestShowCatalog(unittest.TestCase):
             json=lambda: {
                 'count': 100,
                 'episodes': [{'id': str(i), 'label': f'Episode {i}'} for i in range(50)],
-                '_links': {'next': 'https://twit.tv/api/v1.0/episodes?page=2'},
+                '_links': {'next': 'https://api.twit.tv/api/v1.0/episodes?page=2'},
             },
         )
         page_two = SimpleNamespace(
@@ -380,7 +389,7 @@ class TestShowCatalog(unittest.TestCase):
                 '_links': {},
             },
         )
-        self.form.load_episodes_for_selected_show()
+        self.form.on_all_press(None)
 
         with patch.object(self.form, 'get_api_app_id', return_value='id'), \
              patch.object(self.form, 'get_api_app_key', return_value='key'), \
@@ -469,7 +478,7 @@ class TestShowCatalog(unittest.TestCase):
                 pages = []
                 for page_number in range(1, page_count + 1):
                     shows = [{'label': f'Show {page_number}', 'id': page_number}]
-                    links = {'next': {'href': f'https://twit.tv/api/v1.0/shows/?page={page_number + 1}'}} if page_number < page_count else {}
+                    links = {'next': {'href': f'https://api.twit.tv/api/v1.0/shows/?page={page_number + 1}'}} if page_number < page_count else {}
                     pages.append({'shows': shows, '_links': links})
                 responses = [MagicMock(status_code=200) for _ in pages]
                 for response, page in zip(responses, pages):
@@ -487,7 +496,12 @@ class TestShowCatalog(unittest.TestCase):
     @patch('twittui_form.requests.get')
     def test_invalid_or_repeated_next_link_uses_fallback(self, get, _load):
         self.form.api_status_label = MagicMock()
-        for href in ('https://evil.example/shows?page=2', 'https://twit.tv/api/v1.0/shows'):
+        for href in (
+            'https://evil.example/shows?page=2',
+            'https://twit.tv/api/v1.0/shows',
+            'https://api.twit.tv.evil.example/api/v1.0/shows?page=2',
+            '?page=1',
+        ):
             with self.subTest(href=href):
                 get.reset_mock()
                 get.return_value.status_code = 200
@@ -515,11 +529,12 @@ class TestShowCatalog(unittest.TestCase):
         self.form.show_combo = MagicMock(value='Test')
         get.return_value.status_code = 200
         get.return_value.json.return_value = {'episodes': [{'label': 'First'}, {'label': 'Second'}]}
-        with patch.object(self.form, 'get_api_app_id', return_value='id'), patch.object(self.form, 'get_api_app_key', return_value='key'):
+        with patch.object(self.form, 'get_api_app_id', return_value=''), patch.object(self.form, 'get_api_app_key', return_value=''):
             episodes = self.form.fetch_episodes(123, sort='-airingDate')
             self.assertEqual([e['title'] for e in episodes], ['First', 'Second'])
             self.assertEqual(self.form.fetch_episodes(123, page=2), [])
         get.assert_called_once()
+        self.assertEqual(get.call_args.kwargs['headers'], {'Accept': 'application/json'})
         self.assertIn('page=1&range=50', get.call_args.args[0])
         self.assertIn('sort=-airingDate', get.call_args.args[0])
 
@@ -614,9 +629,191 @@ class TestShowCatalog(unittest.TestCase):
             return [{'title': f'Episode {page}'}]
         worker.fetch_episodes.side_effect = fetch
         with patch.object(self.form, '_network_snapshot', return_value=worker), patch.object(self.form, '_run_network', side_effect=lambda work, done: done(work())), patch.object(self.form, 'update_episodes_display'):
-            self.form.load_episodes_for_selected_show()
+            self.form.on_all_press(None)
         self.assertEqual([ep['title'] for ep in self.form.current_episodes], ['Episode 1', 'Episode 2', 'Episode 3'])
         self.assertEqual(self.form.current_page, 3)
+
+    def test_selecting_show_loads_only_first_episode_page(self):
+        self.form.show_combo = MagicMock(value='Test')
+        self.form.show_ids = {'Test': 123}
+        self.form.search_input = SimpleNamespace(value='')
+        worker = MagicMock()
+        worker._episodes_all_loaded = False
+        worker.fetch_episodes.return_value = [{'title': 'Episode 1'}]
+        with patch.object(self.form, '_network_snapshot', return_value=worker), \
+                patch.object(self.form, '_run_network', side_effect=lambda work, done: done(work())), \
+                patch.object(self.form, 'update_episodes_display'):
+            self.form.load_episodes_for_selected_show()
+        worker.fetch_episodes.assert_called_once_with(123, page=1)
+        self.assertEqual([episode['title'] for episode in self.form.current_episodes], ['Episode 1'])
+        self.assertFalse(self.form._episodes_backfilling)
+
+    def test_search_paginates_with_bounded_pages_and_caches_only_complete_results(self):
+        self.form.show_combo = SimpleNamespace(value='All TWiT.tv Shows')
+        responses = [
+            SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    'search': [{'id': '1', 'type': 'episode', 'label': 'AI/User First'}],
+                    '_links': {'next': {'href': '?page=2&range=100'}},
+                },
+            ),
+            SimpleNamespace(
+                status_code=200,
+                json=lambda: {'search': [{'id': '2', 'type': 'episode', 'label': 'AI/User Second'}]},
+            ),
+        ]
+        saves = []
+        with patch('twittui.catalog.api_rate_limiter.get', side_effect=responses) as get, \
+                patch.object(self.form, 'fetch_show_rss_items', return_value=[]), \
+                patch.object(self.form, 'fetch_club_twit_rss_items', return_value=[]), \
+                patch.object(self.form, '_save_to_persistent_cache', side_effect=lambda *args: saves.append(args)):
+            results = self.form.search_episodes('AI/User', show_name='All TWiT.tv Shows')
+
+        self.assertEqual([episode['id'] for episode in results], ['1', '2'])
+        self.assertEqual(get.call_count, 2)
+        self.assertIn('/search/AI%2FUser?page=1&range=100', get.call_args_list[0].args[0])
+        self.assertIn('page=2&range=100', get.call_args_list[1].args[0])
+        self.assertEqual(len(saves), 1)
+
+    def test_search_rejects_untrusted_next_link_and_does_not_cache_partial_results(self):
+        self.form.show_combo = SimpleNamespace(value='All TWiT.tv Shows')
+        response = SimpleNamespace(
+            status_code=200,
+            json=lambda: {
+                'count': 1000,
+                'search': [{'id': '1', 'type': 'episode', 'label': 'AI First'}],
+                '_links': {'next': {'href': 'https://attacker.example/search?page=2&range=100'}},
+            },
+        )
+        saves = []
+        with patch('twittui.catalog.api_rate_limiter.get', return_value=response) as get, \
+                patch.object(self.form, 'fetch_show_rss_items', return_value=[]), \
+                patch.object(self.form, 'fetch_club_twit_rss_items', return_value=[]), \
+                patch.object(self.form, '_save_to_persistent_cache', side_effect=lambda *args: saves.append(args)):
+            results = self.form.search_episodes('AI', show_name='All TWiT.tv Shows')
+
+        self.assertEqual([episode['id'] for episode in results], ['1'])
+        get.assert_called_once()
+        self.assertNotIn('ai', self.form._api_search_cache)
+        self.assertEqual(saves, [])
+
+    def test_all_loads_security_now_archive_progressively_one_page_at_a_time(self):
+        self.form.show_combo = SimpleNamespace(value='Security Now', items=[])
+        self.form.show_ids = {'Security Now': 1636}
+        self.form.search_input = SimpleNamespace(value='')
+        self.form.api_status_label = SimpleNamespace(text='')
+        self.form._episodes_cache = {}
+        self.form._set_rate_limit_wait = MagicMock()
+        self.form.update_episodes_display = MagicMock()
+        worker = SimpleNamespace(
+            _episodes_all_loaded=False,
+            _episodes_from_api=True,
+            _episodes_cache={},
+            _episode_api_status='',
+            _defer_episodes_persist=False,
+        )
+
+        def fetch_page(show_id, page):
+            self.assertEqual(show_id, 1636)
+            worker._episodes_all_loaded = page == 23
+            start = (page - 1) * 50
+            stop = min(start + 50, 1113)
+            return [
+                {'id': f'sn-{index}', 'title': f'Security Now {index}'}
+                for index in range(start, stop)
+            ]
+
+        worker.fetch_episodes = MagicMock(side_effect=fetch_page)
+        jobs = []
+        self.form._run_network = lambda work, done: jobs.append((work, done))
+
+        with patch.object(self.form, '_network_snapshot', return_value=worker):
+            self.form.on_all_press(None)
+            for page in range(1, 24):
+                self.assertTrue(jobs, f'page {page} was not scheduled')
+                work, done = jobs.pop(0)
+                done(work())
+                loaded = min(page * 50, 1113)
+                self.assertEqual(worker.fetch_episodes.call_count, page)
+                self.assertEqual(len(self.form.current_episodes), loaded)
+                if page < 23:
+                    self.assertIn(f'{loaded}', self.form.api_status_label.text)
+
+        self.assertEqual(len(self.form.current_episodes), 1113)
+        self.assertTrue(self.form._episodes_all_loaded)
+        self.assertFalse(self.form._episodes_backfilling)
+        self.assertIn('1113', self.form.api_status_label.text)
+
+    def test_all_reports_incomplete_when_page_is_empty_before_archive_end(self):
+        self.form.show_combo = SimpleNamespace(value='Security Now', items=[])
+        self.form.show_ids = {'Security Now': 1636}
+        self.form.search_input = SimpleNamespace(value='')
+        self.form.api_status_label = SimpleNamespace(text='')
+        self.form._episodes_cache = {}
+        self.form._set_rate_limit_wait = MagicMock()
+        self.form.update_episodes_display = MagicMock()
+        worker = SimpleNamespace(
+            _episodes_all_loaded=False,
+            _episodes_from_api=True,
+            _episodes_cache={},
+            _episode_api_status='',
+            _defer_episodes_persist=False,
+            fetch_episodes=MagicMock(side_effect=[
+                [{'id': 'sn-1', 'title': 'Security Now 1'}],
+                [],
+            ]),
+        )
+        jobs = []
+        self.form._run_network = lambda work, done: jobs.append((work, done))
+
+        with patch.object(self.form, '_network_snapshot', return_value=worker):
+            self.form.on_all_press(None)
+            first_work, first_done = jobs.pop(0)
+            first_done(first_work())
+            self.assertEqual(len(self.form.current_episodes), 1)
+            second_work, second_done = jobs.pop(0)
+            second_done(second_work())
+
+        self.assertEqual(len(self.form.current_episodes), 1)
+        self.assertFalse(jobs)
+        self.assertFalse(self.form._episodes_all_loaded)
+        self.assertFalse(self.form._episodes_backfilling)
+        self.assertIn('incomplete', self.form.api_status_label.text.lower())
+        self.assertIn('page 2 returned no episodes', self.form.api_status_label.text.lower())
+
+    def test_clear_cache_during_all_page_fetch_prevents_stale_page_persistence(self):
+        self.form.show_combo = SimpleNamespace(value='Security Now', items=[])
+        self.form.show_ids = {'Security Now': 1636}
+        self.form.search_input = SimpleNamespace(value='')
+        self.form._set_rate_limit_wait = MagicMock()
+        worker = SimpleNamespace(
+            _episodes_all_loaded=False,
+            _episodes_from_api=True,
+            _episode_api_status='',
+            _episodes_cache={},
+            _defer_episodes_persist=False,
+            fetch_episodes=MagicMock(),
+            _upsert_persistent_episode_page=MagicMock(),
+        )
+
+        def fetch_then_clear(show_id, page):
+            self.form.clear_cache()
+            return [{'id': 'stale', 'title': 'Stale episode'}]
+
+        worker.fetch_episodes.side_effect = fetch_then_clear
+        jobs = []
+        self.form._run_network = lambda work, done: jobs.append((work, done))
+
+        with patch.object(self.form, '_network_snapshot', return_value=worker):
+            self.form.on_all_press(None)
+            work, done = jobs.pop(0)
+            result = work()
+            done(result)
+
+        worker._upsert_persistent_episode_page.assert_not_called()
+        self.assertEqual(self.form.current_episodes, [])
+        self.assertFalse(jobs)
 
     def test_selected_show_holds_modal_wait_dialog_until_complete(self):
         self.form.show_combo = MagicMock(value='Test')
@@ -640,6 +837,63 @@ class TestShowCatalog(unittest.TestCase):
             self.form.on_show_select(None)
         load.assert_called_once()
 
+    def test_all_button_clears_search_and_loads_selected_show(self):
+        self.form.show_combo = SimpleNamespace(value='Test', items=[])
+        self.form.show_ids = {'Test': 123}
+        self.form.search_input = SimpleNamespace(value='query')
+        with patch.object(self.form, 'load_episodes_for_selected_show') as load:
+            self.form.on_all_press(None)
+        self.assertEqual(self.form.search_input.value, '')
+        load.assert_called_once_with(load_all=True)
+
+    def test_all_button_does_nothing_without_valid_show(self):
+        self.form.show_combo = SimpleNamespace(value='', items=[])
+        self.form.show_ids = {'Test': 123}
+        self.form.search_input = SimpleNamespace(value='query')
+        with patch.object(self.form, 'load_episodes_for_selected_show') as load:
+            self.form.on_all_press(None)
+        self.assertEqual(self.form.search_input.value, 'query')
+        load.assert_not_called()
+
+    def test_all_button_supersedes_pending_load_after_show_change(self):
+        self.form.show_combo = SimpleNamespace(value='First Show', items=[])
+        self.form.show_ids = {'First Show': 123, 'Second Show': 456}
+        self.form.search_input = SimpleNamespace(value='active search')
+        self.form._episodes_cache = {}
+        self.form._set_rate_limit_wait = MagicMock()
+        self.form.update_episodes_display = MagicMock()
+        jobs = []
+        self.form._run_network = lambda work, done: jobs.append((work, done))
+        first_worker = SimpleNamespace(
+            _episodes_all_loaded=True,
+            _episodes_from_api=False,
+            _episodes_cache={},
+            _defer_episodes_persist=False,
+            fetch_episodes=MagicMock(return_value=[{'id': 'first', 'title': 'First show episode'}]),
+        )
+        second_worker = SimpleNamespace(
+            _episodes_all_loaded=True,
+            _episodes_from_api=False,
+            _episodes_cache={},
+            _defer_episodes_persist=False,
+            fetch_episodes=MagicMock(return_value=[{'id': 'second', 'title': 'Second show episode'}]),
+        )
+
+        with patch.object(self.form, '_network_snapshot', side_effect=[first_worker, second_worker]):
+            self.form.load_episodes_for_selected_show()
+            self.form.show_combo.value = 'Second Show'
+            self.form.on_all_press(None)
+
+            first_result = jobs[0][0]()
+            jobs[0][1](first_result)
+            second_result = jobs[1][0]()
+            jobs[1][1](second_result)
+
+        first_worker.fetch_episodes.assert_not_called()
+        second_worker.fetch_episodes.assert_called_once_with(456, page=1)
+        self.assertEqual(self.form.search_input.value, '')
+        self.assertEqual(self.form.current_episodes, [{'id': 'second', 'title': 'Second show episode'}])
+
     @patch('twittui_form.load_twittui_dotenv')
     @patch('twittui_form.requests.get')
     def test_selected_show_preserves_pages_on_api_failure(self, get, _load):
@@ -651,9 +905,10 @@ class TestShowCatalog(unittest.TestCase):
         first.json.return_value = {'episodes': [{'label': 'First'}], '_links': {'next': {'href': '?page=2'}}}
         get.side_effect = [first, second]
         with patch.object(self.form, 'get_api_app_id', return_value='id'), patch.object(self.form, 'get_api_app_key', return_value='key'), patch.object(self.form, '_run_network', side_effect=lambda work, done: done(work())), patch.object(self.form, 'update_episodes_display'):
-            self.form.load_episodes_for_selected_show()
+            self.form.on_all_press(None)
         self.assertEqual([ep['title'] for ep in self.form.current_episodes], ['First'])
         self.assertIn('500', self.form.api_status_label.text)
+        self.assertIn('incomplete', self.form.api_status_label.text.lower())
         self.assertEqual(get.call_count, 2)
 
     @patch('twittui_form.load_twittui_dotenv')

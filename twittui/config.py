@@ -15,8 +15,10 @@ from twittui.logging_config import get_logger
 _logger = get_logger("config")
 
 # TWiT API Documentation URLs
-TWIT_API_KEY_URL = "https://apidocs.twit.tv/"
 TWIT_API_DOCS_URL = "https://apidocs.twit.tv/"
+TWIT_API_SPEC_URL = "https://apidocs.twit.tv/openapi.json"
+TWIT_API_BASE_URL = "https://api.twit.tv/api/v1.0"
+TWIT_API_KEY_URL = TWIT_API_DOCS_URL
 
 # TwitTUI Project Homepage URL
 TWITTUI_HOMEPAGE_URL = "https://github.com/mainmeister/twittui"

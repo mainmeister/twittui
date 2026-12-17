@@ -73,9 +73,6 @@ class TestMediumFixes(unittest.TestCase):
         mock_buf.get_iter_at_offset.return_value = mock_iter
         mock_textview = MagicMock()
         mock_textview.get_buffer.return_value = mock_buf
-        # Simulate toga-gtk 0.5.7 where native is Gtk.ScrolledWindow (no get_buffer)
-        mock_scrolled = SimpleNamespace()  # intentionally lacks get_buffer
-
         real_multiline = toga.MultilineTextInput
 
         def fake_multiline(*args, **kwargs):
@@ -365,7 +362,7 @@ class TestMediumFixes(unittest.TestCase):
     # ------------------------------------------------------------------
     # Bug 12: No duplicate page fetches & single deferred SQLite persist
     # ------------------------------------------------------------------
-    def test_12_fetch_episodes_avoids_double_page_fetch_and_defers_sqlite_writes(self) -> None:
+    def test_12_regular_fetch_is_bounded_and_all_backfill_persists_once(self) -> None:
         form = TwitTUIForm("TestApp", "org.twit.test", cache_db_path=":memory:")
         form.show_combo = SimpleNamespace(value="Security Now")
         form.show_ids = {"Security Now": 1636}
@@ -409,9 +406,10 @@ class TestMediumFixes(unittest.TestCase):
              patch.object(form, "get_api_app_key", return_value="key"):
             eps = form.fetch_episodes(1636, page=1, sort="airingDate")
 
-        # Every page 1, 2, 3 must be requested AT MOST ONCE (no second loop re-fetching page 2!)
-        self.assertEqual(requested_pages, [1, 2, 3])
-        self.assertEqual(len({e["id"] for e in eps}), 110)
+        # Normal selection fetches only the requested page.
+        self.assertEqual(requested_pages, [1])
+        self.assertFalse(form._episodes_all_loaded)
+        self.assertEqual(len({e["id"] for e in eps}), len(eps))
 
         # Multi-page load_episodes_for_selected_show must persist once instead of once per page
         form2 = TwitTUIForm("TestApp2", "org.twit.test", cache_db_path=":memory:")
@@ -436,7 +434,7 @@ class TestMediumFixes(unittest.TestCase):
              patch.object(form2, "get_api_app_id", return_value="id"), \
              patch.object(form2, "get_api_app_key", return_value="key"), \
              patch.object(form2, "_run_network", side_effect=lambda work, done: done(work())):
-            form2.load_episodes_for_selected_show()
+            form2.on_all_press(None)
 
         self.assertEqual(len(save_calls), 1)
         self.assertEqual(save_calls[0], ("1636", 110))
@@ -498,8 +496,7 @@ class TestMediumFixes(unittest.TestCase):
         self.assertEqual({e["id"] for e in reconciled}, set(range(1, 51)))
         self.assertTrue(form_gap._episodes_all_loaded)
 
-        # 3. Multi-page load_episodes_for_selected_show unlocks modal wait & fires callback right after page 1,
-        #    and backfills pages 2+ without firing rate-limiter modal wait notifications.
+        # 3. Explicit All unlocks after page 1 and progressively loads later pages without modal waits.
         form_nb = TwitTUIForm("TestNB", "org.twit.test", cache_db_path=":memory:")
         form_nb.show_combo = SimpleNamespace(value="Security Now")
         form_nb.show_ids = {"Security Now": 1636}
@@ -541,7 +538,7 @@ class TestMediumFixes(unittest.TestCase):
                  patch.object(form_nb, "get_api_app_key", return_value="key"), \
                  patch.object(form_nb, "_run_network", side_effect=lambda work, done: queued_jobs.append((work, done))):
                 api_rate_limiter.timestamps.clear()
-                form_nb.load_episodes_for_selected_show(callback=lambda: cb_fired.append(True))
+                form_nb.load_episodes_for_selected_show(callback=lambda: cb_fired.append(True), load_all=True)
 
                 # Phase 1 scheduled; modal wait open
                 self.assertEqual(len(queued_jobs), 1)

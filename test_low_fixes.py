@@ -324,11 +324,11 @@ class TestLowAndEdgeCaseFixes(unittest.TestCase):
                 form._impl = SimpleNamespace(loop=asyncio.get_running_loop(), native=SimpleNamespace())
                 with patch.object(TwitTUIForm, "save_env_setting", side_effect=lambda k, v: save_calls.append((k, v))):
                     for ch in ("a", "ab", "abc", "abcd"):
-                        form.app_id_input.value = ch
-                        form.on_app_id_change()
+                        form.dest_input.value = ch
+                        form.on_dest_change()
                     self.assertEqual(save_calls, [])
                     form._flush_pending_env_saves()
-                    self.assertEqual(save_calls, [("TWITAPI_APPLICATIONID", "abcd")])
+                    self.assertEqual(save_calls, [("twitclubdestination", "abcd")])
 
             asyncio.run(check_debounce())
 

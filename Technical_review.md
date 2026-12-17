@@ -6,7 +6,7 @@ TwitTUI is a dual-interface media browser, streaming client, and batch-download 
 1. **GTK 3 Desktop GUI (`toga-gtk`)**: A graphical desktop application featuring GTK windowing, native header bars, mouse hover dwell detection, and clipboard integration.
 2. **Textual Terminal User Interface (`toga-textual`)**: An interactive terminal user interface (TUI) rendered in standard virtual terminals with keyboard-driven multi-selection, custom modal screens, and an integrated directory picker.
 
-The codebase is organized into the modular `twittui/` package (`_compat.py`, `cli.py`, `config.py`, `rate_limiter.py`, `cache.py`, `shows.py`, `catalog.py`, `rss.py`, `media.py`, `downloader.py`, `viewer.py`, `logging_config.py`), its subpackages (`twittui/resources/` loaded via `importlib.resources`, `twittui/search/`, and `twittui/ui/{form,preferences,metadata,textual_backend}.py`), a concise 182-line `twittui_form.py` backward-compatibility facade, Textual backend extensions (`toga_textual_backend.py`), complete API specifications (`twittv.apib`, `openapi.json`), RSS transformation stylesheets (`feed-style.css`, `feed-style.xsl`), Cairo-based vector/raster icon asset pipelines, PyInstaller compilation routines (`installer.py`), GitHub Actions CI (`ruff`, `mypy`, headless Textual, and `xvfb-run` + `openbox` GTK), and an Ubuntu Core 24 strict-confinement Snap packaging configuration.
+The codebase is organized into the modular `twittui/` package (`_compat.py`, `cli.py`, `config.py`, `rate_limiter.py`, `cache.py`, `shows.py`, `catalog.py`, `rss.py`, `media.py`, `downloader.py`, `viewer.py`, `logging_config.py`), its subpackages (`twittui/resources/` loaded via `importlib.resources`, `twittui/search/`, and `twittui/ui/{form,preferences,metadata,textual_backend}.py`), a concise 182-line `twittui_form.py` backward-compatibility facade, Textual backend extensions (`toga_textual_backend.py`), the current OpenAPI spec (`openapi.json`, bundled in `twittui/resources/`) and legacy API Blueprint (`twittv.apib`), RSS transformation stylesheets (`feed-style.css`, `feed-style.xsl`), Cairo-based vector/raster icon asset pipelines, PyInstaller compilation routines (`installer.py`), GitHub Actions CI (`ruff`, `mypy`, headless Textual, and `xvfb-run` + `openbox` GTK), and an Ubuntu Core 24 strict-confinement Snap packaging configuration.
 
 ```
 +----------------------------------------------------------------------------------------------------+
@@ -211,7 +211,7 @@ TwitTUI embeds an offline documentation viewer accessible via the application me
 
 ## 5. Networking Architecture & Rate Limiter (`ApiRateLimiter`)
 
-The TWiT.tv REST API (v1.0), hosted via 3Scale, enforces strict consumption limits: applications must not exceed **5 API requests per rolling minute**. Exceeding this quota results in HTTP 500 (`usage limits are exceeded`) or HTTP 403 (`request blocked`) errors.
+The TWiT API v1.0 is a public, read-only service at `https://api.twit.tv/api/v1.0/` and does not require credentials. TWiT's current OpenAPI specification does not publish a per-minute quota. TwitTUI retains a conservative local default of **5 request starts per rolling minute**; it retries an HTTP 429 once only when `Retry-After` is finite and no longer than 30 seconds, and records a bounded shared cooldown. This local setting is not a statement of the server's maximum.
 
 ### 5.1 Process-Wide Sliding-Window Algorithm
 To prevent quota exhaustion across multiple threads, TwitTUI implements a process-wide rate limiter in `twittui/rate_limiter.py`:
@@ -251,14 +251,13 @@ To prevent quota exhaustion across multiple threads, TwitTUI implements a proces
         │ Re-evaluate window      │  └─────────────────────────┘
         └─────────────────────────┘               │
                                                   ▼
-                                     Did server return 500/403
-                                     with 'usage limits exceeded'?
+                                     Did server return HTTP 429?
                                            /             \
                                          Yes              No
                                          /                 \
                           ┌────────────────────────┐   ┌───────────────────────┐
                           │ retried = True         │   │ Return HTTP Response  │
-                          │ sleep(10.0s)           │   └───────────────────────┘
+                          │ bounded Retry-After    │   └───────────────────────┘
                           │ Retry request once     │
                           └────────────────────────┘
 ```
@@ -266,8 +265,8 @@ To prevent quota exhaustion across multiple threads, TwitTUI implements a proces
 1. **Sliding Deque (`twittui/rate_limiter.py`)**: Maintains a `collections.deque` of monotonic request start timestamps protected by a non-reentrant `threading.Lock()`.
 2. **Spacing Constraint**: Enforces a minimum interval of 1.0 second between consecutive request starts.
 3. **Rolling Quota**: If `rate_limit` timestamps exist within the last 60 seconds, the next call sleeps for `60.0 - (now - timestamps[0])` seconds.
-4. **Automated Retry**: If the API returns HTTP 500 containing `"usage limits are exceeded"` or HTTP 403 containing `"request blocked"`, the limiter sleeps for 10.0 seconds and retries the request once before propagating errors.
-5. **UI Synchronization & Background Suppression**: Foreground waits invoke `_rate_limit_wait_changed(True)` to display a modal wait screen (`RateLimitScreen` in Textual or a centered GTK dialog with `toga.ActivityIndicator`). Background multi-page episode backfills enter `api_rate_limiter.suppress_wait_notifications()` so rate-limit pacing continues silently without locking the UI.
+4. **Bounded 429 Handling**: A finite `Retry-After` of at most 30 seconds is retried once; malformed or longer values are not slept through, and establish a shared cooldown capped at 30 seconds for subsequent callers.
+5. **UI Synchronization & Background Suppression**: Foreground waits invoke `_rate_limit_wait_changed(True)` to display a modal wait screen (`RateLimitScreen` in Textual or a centered GTK dialog with `toga.ActivityIndicator`). Background pagination enters `api_rate_limiter.suppress_wait_notifications()` so rate-limit pacing continues silently without locking the UI.
 
 ### 5.2 Thread Isolation & Guaranteed Cleanup (`_network_snapshot`, `_run_network`)
 Toga widgets are not thread-safe and must only be modified on the main GUI thread. When a background operation begins:
@@ -279,15 +278,15 @@ Toga widgets are not thread-safe and must only be modified on the main GUI threa
 
 ## 6. Data Ingestion, Multi-Tier Fallbacks & Persistent Caching
 
-TwitTUI uses a resilient data ingestion pipeline designed to provide fast cold-start responsiveness and full browsing functionality even when API credentials are absent, network limits are reached, or the user is offline.
+TwitTUI uses a resilient data ingestion pipeline designed to provide fast cold-start responsiveness and full browsing functionality when the public API is unavailable, the user is offline, or rate-limiting occurs.
 
 ```
 +----------------------------------------------------------------------------------------------------+
 |                                    Show Catalog Ingestion                                          |
 |                                                                                                    |
 |  1. Check in-memory self._shows_cache                                                              |
-|  2. Check SQLite twittui_cache (category='shows', key=SHA-256(app_id + '\0' + app_key))            |
-|  3. Execute GET /shows?page=1&range=1000 via ApiRateLimiter                                        |
+|  2. Check SQLite twittui_cache (category='shows', key=SHA-256('public-api' + '\0' + 'no-auth'))   |
+|  3. Execute GET https://api.twit.tv/api/v1.0/shows?page=1&range=1000 via ApiRateLimiter            |
 |  4. Extract Start Dates from API 'created' timestamp; immediately start Page 1 episodes            |
 |  5. Dismiss SplashScreen & RateLimitScreen once show catalog + initial Page 1 episodes complete    |
 |  6. Scrape End Dates asynchronously in background (max 4 in-flight, startup + runtime 24h TTL)     |
@@ -299,8 +298,8 @@ TwitTUI uses a resilient data ingestion pipeline designed to provide fast cold-s
 |                                      Episode Ingestion                                             |
 |                                                                                                    |
 |  1. Check _LazySQLiteEpisodesCache (normalized twittui_episodes + SQL LIMIT/OFFSET pagination)     |
-|  2. Phase 1: Fetch Page 1 canonical newest-first (-airingDate), display & release modal wait       |
-|  3. Phase 2: Background backfill of pages 2+ under suppress_wait_notifications(), 1 deferred write |
+|  2. Normal selection loads Page 1 canonical newest-first (-airingDate) and releases the wait       |
+|  3. Next loads one further page; explicit All progressively loads and upserts archive pages        |
 |  4. Deduplicate into normalized twittui_episodes rows + synchronized twittui_episodes_fts (FTS5)   |
 |  5. Fallback 1: Public Show RSS feed resolved via get_show_entry() (feeds.twit.tv/{slug}_*.xml)    |
 |  6. Fallback 2: Club TWiT Memberful subscriber RSS feed (twit.memberfulcontent.com/rss/{feed_id})  |
@@ -310,7 +309,7 @@ TwitTUI uses a resilient data ingestion pipeline designed to provide fast cold-s
 
 ### 6.1 Show Catalog Ingestion, Unified Show Registry & Non-Blocking Date Resolution
 1. **Single-Source Show Registry (`twittui/shows.py`)**: `SHOW_REGISTRY` maps 38 canonical show keys to frozen `ShowEntry` dataclasses (`key`, `display_name`, `default_show_id`, `public_feeds`, `memberful_feeds`, `search_slugs`, `transcript_slugs`, `aliases`, `include_in_default_shows`, `is_host_feed`). **All 7 derived tables** are computed strictly from `SHOW_REGISTRY` with zero hand-maintained duplicates: `KNOWN_SHOW_FEEDS`, `MEMBERFUL_SHOW_FEEDS`, `MEMBERFUL_HOST_FEEDS`, `SHOW_SEARCH_SLUGS`, `TRANSCRIPT_SLUG_MAP`, `SHOW_ABBREVIATIONS`, and `DEFAULT_SHOWS`. `get_show_entry()` resolves exact names, punctuation/hyphen/ellipsis variants (e.g., `"Security Now!"`, `"Know How..."`, `"Hands On Tech"`), explicit aliases, and unambiguous slugs (`"twiet"`, `"floss"`, `"hop"`, `"aaa"`, `"im"`).
-2. **Catalog Pagination**: Queries `https://twit.tv/api/v1.0/shows?page=1&range=1000` in a single request and traverses validated `https://twit.tv/api/v1.0/shows` next links.
+2. **Catalog Pagination**: Queries `https://api.twit.tv/api/v1.0/shows?page=1&range=1000` in a single request and traverses validated `https://api.twit.tv/api/v1.0/shows` next links without authentication headers.
 3. **Non-Blocking Cold-Start Date Scraping**:
    - **Show Start Dates**: Extracted directly from the show object's `created` timestamp in the API payload.
    - **Immediate Splash Dismissal**: `_refresh_catalog()` dismisses `SplashScreen` and releases `_catalog_wait_held` / `RateLimitScreen` as soon as the show catalog and initial selected show's Page 1 episodes complete.
@@ -320,9 +319,10 @@ TwitTUI uses a resilient data ingestion pipeline designed to provide fast cold-s
      - `YYYY-MM-DD - YYYY-MM-DD  Ended    Show Title`
 
 ### 6.2 Two-Phase Episode Ingestion & Cache Reconciliation
-1. **Canonical Pagination & Client-Side Sorting**: `fetch_episodes()` fetches canonical newest-first (`-airingDate`) pages (`range=50`) by default and applies UI sort selections (`Date`, `Episode Number`, `Title`, `Length`, `Size`, asc/desc) in memory, tracking `fetched_pages` so cache reconciliation never double-fetches pages or drops gap episodes.
-2. **Two-Phase Loading & Deferred Persistence**: `load_episodes_for_selected_show()` displays Page 1 immediately and unlocks the UI, then backfills pages 2+ asynchronously under `api_rate_limiter.suppress_wait_notifications()` with a single deferred SQLite write on completion. Deferred first-page loads bypass full-cache reconciliation so partial archives cannot block startup; incomplete backfills preserve existing cache entries, and `clear_cache()` invalidates active workers via cache-generation counters so stale results cannot repopulate memory or SQLite.
-3. **SQL Pagination & Fallback Cascade**: Cached pages (`page > 1`) are served directly via SQL `LIMIT/OFFSET` (`_LazySQLiteEpisodesCache.get_page()` / `count_episodes()`) without hydrating entire show catalogs into RAM. When API credentials are missing or API requests fail, ingestion falls back to public show RSS (`fetch_show_rss_items()`), Club TWiT Memberful RSS (`fetch_club_twit_rss_items()`), and Triangulation HTML archive scraping (`fetch_triangulation_archive()`).
+1. **Canonical Pagination & Client-Side Sorting**: `fetch_episodes()` fetches one canonical newest-first (`-airingDate`) page (`range=50`) per call and applies UI sort selections (`Date`, `Episode Number`, `Title`, `Length`, `Size`, asc/desc) in memory. Normal show selection remains bounded to Page 1; **Next** fetches one more page and **All** requests the remaining archive progressively.
+2. **Progressive All Loading & Persistence**: `load_episodes_for_selected_show(load_all=True)` applies each page on the UI loop, reports progress, upserts pages into normalized SQLite incrementally, and keeps request-token/cache-generation protections against stale results. Incomplete archives remain visibly incomplete; `clear_cache()` invalidates active workers so stale results cannot repopulate memory or SQLite.
+3. **Bounded Search Requests**: API search requests contain 100 results per page and follow no more than five consecutive HTTPS links on the expected TWiT API origin and search path. Partial API results are not cached as complete.
+4. **SQL Pagination & Fallback Cascade**: Cached pages (`page > 1`) are served directly via SQL `LIMIT/OFFSET` (`_LazySQLiteEpisodesCache.get_page()` / `count_episodes()`) without hydrating entire show catalogs into RAM. When public API requests fail, ingestion falls back to public show RSS (`fetch_show_rss_items()`), Club TWiT Memberful RSS (`fetch_club_twit_rss_items()`), and Triangulation HTML archive scraping (`fetch_triangulation_archive()`).
 
 ### 6.3 Persistent SQLite Caching & `FTS5` Full-Text Search (`twittui/cache.py`, `twittui_cache.db`)
 Persistent data is stored in a WAL-mode SQLite 3 database with owner-only permissions (`0o600` on the DB and `-wal`/`-shm` sidecars; `0o700` on the parent directory) located at `~/.cache/twittui/twittui_cache.db` (or `$SNAP_USER_DATA/twittui_cache.db` under Snap confinement).
@@ -367,7 +367,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS twittui_episodes_fts USING fts5(
 #### Categories, Operations & Space Compaction:
 - `twittui_episodes`: Normalized per-episode rows keyed by `(show_id, episode_key)` with canonical SQL-level deduplication (`save_normalized_episodes()` and incremental `upsert_normalized_episodes()`), instant SQL pagination (`load_episodes_page()` and `count_normalized_episodes()`), and lazy on-first-read migration of legacy monolithic `twittui_cache` episode blobs.
 - `twittui_episodes_fts`: Indexed `FTS5` virtual table synchronized automatically on episode saves/upserts/clears (with lazy backfill via `ensure_fts_indexed()` and safe prefix-AND query escaping in `_build_fts5_match_query()`). `search_episodes_fts()` ranks results via `bm25(twittui_episodes_fts)` and powers Tier 4b offline/cross-show local cache search in `CatalogMixin.search_episodes()`.
-- `shows`: Aggregated show catalogs keyed by SHA-256 hash (`_shows_cache_key_hash(app_id, app_key)`) so API credentials are never stored in plaintext (legacy `app_id:app_key` rows are auto-migrated with `PRAGMA secure_delete = ON`).
+- `shows`: Aggregated show catalogs keyed by a stable SHA-256 hash for the public API (`_shows_cache_key_hash('public-api', 'no-auth')`); older credential-keyed rows may remain unused in existing cache databases.
 - `show_date_bounds`: Start and end date bounds keyed by `show_id`, enforced with a **24-hour TTL** (`SHOW_DATE_BOUNDS_TTL_SECONDS = 86400`); expired rows are purged on startup and evicted at runtime.
 - `episode_detail`, `media_webpage`, `triangulation_archive`, `api_search`: Keyed detail, scraped stream URL, archive page, and API search caches.
 - Clearing either `category='episodes'` or the full cache clears both `twittui_episodes` and `twittui_episodes_fts`, runs `VACUUM` + `PRAGMA wal_checkpoint(TRUNCATE)` to reclaim disk space, and re-enforces `0o600` permissions.
@@ -557,8 +557,7 @@ TwitTUI centralizes configuration inside `.env` files and manages live state upd
 
 | Key | Default | Description |
 | :--- | :--- | :--- |
-| `TWITAPI_APPLICATIONID` | *None* | 3Scale Application ID for TWiT.tv REST API access. |
-| `TWITAPI_APPLICATIONKEYS` | *None* | 3Scale Application Key for TWiT.tv REST API access. |
+| `twitapiratelimit` / `TWIT_API_RATE_LIMIT` | `5` | Local request starts allowed per rolling minute; not a published TWiT quota. |
 | `twitcluburl` | `""` | Memberful RSS feed URL (preserving custom feed IDs such as `/rss/9055?auth=...`) or auth key. |
 | `twitclubdestination` | `~/Downloads` | Target download directory. |
 | `twitclubblocksize` | `8192` | Stream buffer chunk size in bytes (8 KB; validated numerically). |
@@ -622,7 +621,7 @@ test_*.py Test Coverage Matrix:
 ├── test_architecture_suggestions.py  # twittui/ package, importlib.resources, PEP 517 wheel, SHOW_REGISTRY, WAL+FTS5 cache, logging, CI, docs
 ├── test_backend_factory.py           # Backend detection, CLI switches (--gtk, --textual), fallback recovery
 ├── test_caching.py                   # Persistent SQLite caching, incremental episode merge, gap recovery, clear cache
-├── test_critical_fixes.py            # Credential hashing, HTML/XSLT XSS hardening, lazy cache completeness, worker error cleanup, WebView/Divider
+├── test_critical_fixes.py            # Public API cache identity, legacy cache migration, HTML/XSLT XSS hardening, worker cleanup
 ├── test_double_metaphone.py          # Double Metaphone phonetic rules (TH/TCH/SCH, Ç/Ñ, silent consonants)
 ├── test_episode_activation.py        # Row selection, double-click streaming activation, keyboard events
 ├── test_episode_search.py            # Multi-tier search (Exact, Fuzzy, Double Metaphone), sorting stability

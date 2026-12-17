@@ -68,7 +68,7 @@ class TestApiRateLimiter(unittest.TestCase):
                 patch('twittui_form.time.sleep', side_effect=sleep), \
                 patch('twittui_form.requests.get', side_effect=lambda *a, **k: (starts.append(clock[0]), SimpleNamespace(status_code=200, text=''))[1]):
             for _ in range(7):
-                limiter.get('https://twit.tv/api/v1.0/shows')
+                limiter.get('https://api.twit.tv/api/v1.0/shows')
 
         self.assertEqual(starts, [0, 1, 2, 3, 4, 60, 61])
         self.assertEqual(list(limiter.timestamps), [2, 3, 4, 60, 61])
@@ -78,7 +78,7 @@ class TestApiRateLimiter(unittest.TestCase):
         with patch('twittui_form.time.monotonic', return_value=0), \
                 patch('twittui_form.requests.get', side_effect=ConnectionError):
             with self.assertRaises(ConnectionError):
-                limiter.get('https://twit.tv/api/v1.0/shows')
+                limiter.get('https://api.twit.tv/api/v1.0/shows')
         self.assertEqual(list(limiter.timestamps), [0])
 
     def test_usage_limit_response_waits_and_retries_once(self):
@@ -95,8 +95,74 @@ class TestApiRateLimiter(unittest.TestCase):
         with patch('twittui_form.time.monotonic', side_effect=lambda: clock[0]), \
                 patch('twittui_form.time.sleep', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)), \
                 patch('twittui_form.requests.get', side_effect=request):
-            self.assertIs(limiter.get('https://twit.tv/api/v1.0/shows'), success)
+            self.assertIs(limiter.get('https://api.twit.tv/api/v1.0/shows'), success)
         self.assertEqual(starts, [0, 10])
+
+    def test_too_many_requests_honors_retry_after_and_retries_once(self):
+        limiter = ApiRateLimiter()
+        clock = [0.0]
+        starts = []
+        limited = SimpleNamespace(status_code=429, text='', headers={'Retry-After': '3'})
+        success = SimpleNamespace(status_code=200, text='')
+
+        def request(*args, **kwargs):
+            starts.append(clock[0])
+            return limited if len(starts) == 1 else success
+
+        with patch('twittui_form.time.monotonic', side_effect=lambda: clock[0]), \
+                patch('twittui_form.time.sleep', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)), \
+                patch('twittui_form.requests.get', side_effect=request):
+            self.assertIs(limiter.get('https://api.twit.tv/api/v1.0/shows'), success)
+
+        self.assertEqual(starts, [0, 3])
+
+    def test_long_retry_after_returns_429_and_sets_bounded_shared_cooldown(self):
+        limiter = ApiRateLimiter()
+        clock = [0.0]
+        starts = []
+        limited = SimpleNamespace(status_code=429, text='', headers={'Retry-After': '999999'})
+        success = SimpleNamespace(status_code=200, text='')
+
+        def request(*args, **kwargs):
+            starts.append(clock[0])
+            return limited if len(starts) == 1 else success
+
+        with patch('twittui_form.time.monotonic', side_effect=lambda: clock[0]), \
+                patch('twittui_form.time.sleep', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)), \
+                patch('twittui_form.requests.get', side_effect=request):
+            self.assertIs(limiter.get('https://api.twit.tv/api/v1.0/shows'), limited)
+            self.assertIs(limiter.get('https://api.twit.tv/api/v1.0/shows'), success)
+
+        self.assertEqual(starts, [0, 30])
+
+    def test_non_finite_retry_after_does_not_raise_or_retry(self):
+        limiter = ApiRateLimiter()
+        limited = SimpleNamespace(status_code=429, text='', headers={'Retry-After': 'inf'})
+        with patch('twittui_form.time.sleep') as sleep, \
+                patch('twittui_form.requests.get', return_value=limited) as get:
+            self.assertIs(limiter.get('https://api.twit.tv/api/v1.0/shows'), limited)
+        get.assert_called_once()
+        sleep.assert_not_called()
+
+    def test_repeated_429_preserves_shared_cooldown_for_next_caller(self):
+        limiter = ApiRateLimiter()
+        clock = [0.0]
+        starts = []
+        limited_early = SimpleNamespace(status_code=429, text='', headers={'Retry-After': '3'})
+        limited_again = SimpleNamespace(status_code=429, text='', headers={'Retry-After': '5'})
+        success = SimpleNamespace(status_code=200, text='')
+
+        def request(*args, **kwargs):
+            starts.append(clock[0])
+            return (limited_early, limited_again, success)[len(starts) - 1]
+
+        with patch('twittui_form.time.monotonic', side_effect=lambda: clock[0]), \
+                patch('twittui_form.time.sleep', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)), \
+                patch('twittui_form.requests.get', side_effect=request):
+            self.assertIs(limiter.get('https://api.twit.tv/api/v1.0/shows'), limited_again)
+            self.assertIs(limiter.get('https://api.twit.tv/api/v1.0/shows'), success)
+
+        self.assertEqual(starts, [0, 3, 8])
 
     def test_usage_limit_retry_is_bounded(self):
         limiter = ApiRateLimiter()
@@ -105,7 +171,7 @@ class TestApiRateLimiter(unittest.TestCase):
         with patch('twittui_form.time.monotonic', side_effect=lambda: clock[0]), \
                 patch('twittui_form.time.sleep', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)), \
                 patch('twittui_form.requests.get', return_value=limited) as get:
-            self.assertIs(limiter.get('https://twit.tv/api/v1.0/shows'), limited)
+            self.assertIs(limiter.get('https://api.twit.tv/api/v1.0/shows'), limited)
         self.assertEqual(get.call_count, 2)
 
     def test_403_request_blocked_waits_for_previous_calls_to_expire_and_retries(self):
@@ -122,7 +188,7 @@ class TestApiRateLimiter(unittest.TestCase):
         with patch('twittui_form.time.monotonic', side_effect=lambda: clock[0]), \
                 patch('twittui_form.time.sleep', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)), \
                 patch('twittui_form.requests.get', side_effect=request):
-            self.assertIs(limiter.get('https://twit.tv/api/v1.0/shows'), success)
+            self.assertIs(limiter.get('https://api.twit.tv/api/v1.0/shows'), success)
         self.assertEqual(starts, [0, 10])
 
     def test_403_request_blocked_retry_is_bounded(self):
@@ -132,7 +198,7 @@ class TestApiRateLimiter(unittest.TestCase):
         with patch('twittui_form.time.monotonic', side_effect=lambda: clock[0]), \
                 patch('twittui_form.time.sleep', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)), \
                 patch('twittui_form.requests.get', return_value=blocked) as get:
-            self.assertIs(limiter.get('https://twit.tv/api/v1.0/shows'), blocked)
+            self.assertIs(limiter.get('https://api.twit.tv/api/v1.0/shows'), blocked)
         self.assertEqual(get.call_count, 2)
 
     def test_custom_rate_limit_throttling(self):
@@ -147,7 +213,7 @@ class TestApiRateLimiter(unittest.TestCase):
                 patch('twittui_form.time.sleep', side_effect=sleep), \
                 patch('twittui_form.requests.get', side_effect=lambda *a, **k: (starts.append(clock[0]), SimpleNamespace(status_code=200, text=''))[1]):
             for _ in range(4):
-                limiter.get('https://twit.tv/api/v1.0/shows')
+                limiter.get('https://api.twit.tv/api/v1.0/shows')
 
         self.assertEqual(starts, [0, 1, 60, 61])
 
@@ -155,7 +221,7 @@ class TestApiRateLimiter(unittest.TestCase):
         limiter = ApiRateLimiter()
         failure = SimpleNamespace(status_code=500, text='Internal Server Error')
         with patch('twittui_form.requests.get', return_value=failure) as get:
-            self.assertIs(limiter.get('https://twit.tv/api/v1.0/shows'), failure)
+            self.assertIs(limiter.get('https://api.twit.tv/api/v1.0/shows'), failure)
         self.assertEqual(get.call_count, 1)
 
     def test_concurrent_callers_share_the_window(self):
@@ -166,7 +232,7 @@ class TestApiRateLimiter(unittest.TestCase):
 
         def call():
             barrier.wait()
-            limiter.get('https://twit.tv/api/v1.0/episodes')
+            limiter.get('https://api.twit.tv/api/v1.0/episodes')
 
         def sleep(seconds):
             clock[0] += seconds
@@ -194,12 +260,26 @@ class TestBackgroundEpisodes(unittest.TestCase):
         form.update_episodes_display = MagicMock()
         jobs = []
         form._run_network = lambda work, done: jobs.append((work, done))
+        first = SimpleNamespace(
+            fetch_episodes=MagicMock(return_value=[{'title': 'First'}]),
+            _episodes_all_loaded=True,
+        )
+        second = SimpleNamespace(
+            fetch_episodes=MagicMock(return_value=[{'title': 'Second'}]),
+            _episodes_all_loaded=True,
+        )
 
-        form.load_episodes_for_selected_show()
-        form.show_combo.value = 'Second'
-        form.load_episodes_for_selected_show()
-        jobs[1][1](([{'title': 'Second'}], 1))
-        jobs[0][1](([{'title': 'First'}], 1))
+        with patch.object(form, '_network_snapshot', side_effect=[first, second]):
+            form.load_episodes_for_selected_show()
+            first_result = jobs[0][0]()
+            form.show_combo.value = 'Second'
+            form.load_episodes_for_selected_show()
+            second_result = jobs[1][0]()
+            jobs[1][1](second_result)
+            jobs[0][1](first_result)
+
+        first.fetch_episodes.assert_called_once_with(1, page=1)
+        second.fetch_episodes.assert_called_once_with(2, page=1)
         self.assertEqual(form.current_episodes, [{'title': 'Second'}])
 
 

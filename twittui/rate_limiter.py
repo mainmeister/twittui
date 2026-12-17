@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from collections import deque
 from contextlib import contextmanager
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import os
+import math
 import threading
 import time
 from typing import Any, Callable, Iterator
@@ -14,6 +17,7 @@ import requests
 from twittui.logging_config import get_logger
 
 _logger = get_logger("rate_limiter")
+MAX_RETRY_AFTER_SECONDS = 30.0
 
 
 class ApiRateLimiter:
@@ -30,6 +34,7 @@ class ApiRateLimiter:
         self.rate_limit = rate_limit
         self._http_get_provider = http_get_provider
         self._local = threading.local()
+        self._cooldown_until = 0.0
 
     @contextmanager
     def suppress_wait_notifications(self) -> Iterator[None]:
@@ -48,6 +53,27 @@ class ApiRateLimiter:
         if callable(self._http_get_provider):
             return self._http_get_provider()
         return requests.get
+
+    @staticmethod
+    def _retry_after_seconds(response: Any) -> float:
+        """Return a safe wait based on Retry-After, defaulting to one minute."""
+        headers = getattr(response, "headers", {})
+        retry_after = headers.get("Retry-After") if hasattr(headers, "get") else None
+        if retry_after is None:
+            return 60.0
+        try:
+            delay = float(retry_after)
+            return max(0.0, delay) if math.isfinite(delay) else 60.0
+        except (TypeError, ValueError):
+            try:
+                retry_at = parsedate_to_datetime(str(retry_after))
+                if retry_at.tzinfo is None:
+                    retry_at = retry_at.replace(tzinfo=timezone.utc)
+                delay = (retry_at - datetime.now(timezone.utc)).total_seconds()
+                return max(0.0, delay) if math.isfinite(delay) else 60.0
+            except (TypeError, ValueError, OverflowError):
+                _logger.debug("Invalid Retry-After response header %r; waiting 60 seconds", retry_after)
+                return 60.0
 
     def get_rate_limit(self) -> int:
         if callable(self.rate_limit):
@@ -100,12 +126,22 @@ class ApiRateLimiter:
                 limit = self.get_rate_limit()
                 if len(self.timestamps) >= limit:
                     delay = max(delay, 60.0 - (now - self.timestamps[0]))
+                delay = max(delay, self._cooldown_until - now)
                 if delay <= 0:
                     self.timestamps.append(now)
                     response = http_get(url, **kwargs)
                     body = getattr(response, "text", "")
                     body_str = body.lower() if isinstance(body, str) else ""
                     reason_str = str(getattr(response, "reason", "")).lower()
+                    if response.status_code == 429:
+                        retry_after = self._retry_after_seconds(response)
+                        now_current = time.monotonic()
+                        cooldown = min(retry_after, MAX_RETRY_AFTER_SECONDS)
+                        self._cooldown_until = max(self._cooldown_until, now_current + cooldown)
+                        if not retried and retry_after <= MAX_RETRY_AFTER_SECONDS:
+                            retried = True
+                            self._sleep(retry_after)
+                            continue
                     if (
                         not retried
                         and response.status_code == 500

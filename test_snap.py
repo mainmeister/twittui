@@ -307,6 +307,7 @@ class TestSnapPackaging(unittest.TestCase):
         self.assertFalse(any(d.lower().startswith("toga>=") for d in meta["project"]["dependencies"]))
         self.assertTrue(any("toga-gtk" in d and "sys_platform" in d for d in meta["project"]["optional-dependencies"]["gtk"]))
         self.assertIn("twittui.resources", meta["tool"]["setuptools"]["packages"])
+        self.assertIn("*.json", meta["tool"]["setuptools"]["package-data"]["twittui.resources"])
 
     def test_snap_user_data_env_loading(self) -> None:
         """Verify load_twittui_dotenv loads configuration from SNAP_USER_DATA."""

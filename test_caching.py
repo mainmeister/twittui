@@ -1,7 +1,7 @@
 import os
 import tempfile
 import unittest
-from unittest.mock import MagicMock, patch, call
+from unittest.mock import MagicMock, patch
 from types import SimpleNamespace
 
 os.environ.setdefault('TOGA_BACKEND', 'toga_textual')
@@ -248,7 +248,7 @@ class TestCaching(unittest.TestCase):
         self.form.block_input = SimpleNamespace(value='65535')
         self.form.rate_limit_input = SimpleNamespace(value='2.0')
         self.form.streamer_input = SimpleNamespace(value='vlc %f')
-        box = self.form._build_preferences_box()
+        self.form._build_preferences_box()
         self.assertIsNotNone(self.form.clear_cache_button)
         self.assertEqual(self.form.clear_cache_button.text, 'Clear Cache')
 
@@ -499,8 +499,8 @@ class TestCaching(unittest.TestCase):
 
     @patch('twittui_form.load_twittui_dotenv')
     @patch('twittui_form.requests.get')
-    def test_detects_and_retrieves_missing_cached_pages(self, mock_get, _load):
-        """When only page 1 is in cache but total count is 120 (3 pages), fetching retrieves missing pages 2 and 3."""
+    def test_regular_fetch_does_not_backfill_missing_cached_pages(self, mock_get, _load):
+        """A normal page fetch stays bounded; archive completion is explicit via All."""
         with tempfile.NamedTemporaryFile(suffix='.db', delete=False) as tmp:
             db_path = tmp.name
         self.addCleanup(lambda: os.path.exists(db_path) and os.unlink(db_path))
@@ -534,25 +534,15 @@ class TestCaching(unittest.TestCase):
         with patch.object(form2, 'get_api_app_id', return_value='test_id'), \
              patch.object(form2, 'get_api_app_key', return_value='test_key'):
             eps = form2.fetch_episodes(1636, page=1)
-            # Detected missing pages 2 and 3, retrieved them, and merged to 120 episodes
-            self.assertEqual(len(eps), 120)
-            self.assertTrue(form2._episodes_all_loaded)
+            self.assertEqual(len(eps), 50)
+            self.assertFalse(form2._episodes_all_loaded)
             self.assertEqual(eps[0]['id'], 120)
-            self.assertEqual(eps[-1]['id'], 1)
-            # Page 1, Page 2, Page 3 requested
-            self.assertEqual(mock_get.call_count, 3)
-
-        # Verify full 120 episodes persisted to SQLite
-        form3 = TwitTUIForm('App3', 'org.twit.test', cache_db_path=db_path)
-        cached_eps = form3._episodes_cache.get('1636', [])
-        self.assertEqual(len(cached_eps), 120)
-        self.assertEqual(cached_eps[0]['id'], 120)
-        self.assertEqual(cached_eps[-1]['id'], 1)
+            self.assertEqual(mock_get.call_count, 1)
 
     @patch('twittui_form.load_twittui_dotenv')
     @patch('twittui_form.requests.get')
-    def test_detects_and_retrieves_gap_in_cached_pages(self, mock_get, _load):
-        """When pages 1 and 3 are cached but page 2 is missing, page 2 is retrieved without duplicate items."""
+    def test_regular_fetch_does_not_fill_a_gap_in_cached_pages(self, mock_get, _load):
+        """Normal selection avoids walking pages just to repair a sparse archive cache."""
         with tempfile.NamedTemporaryFile(suffix='.db', delete=False) as tmp:
             db_path = tmp.name
         self.addCleanup(lambda: os.path.exists(db_path) and os.unlink(db_path))
@@ -585,12 +575,11 @@ class TestCaching(unittest.TestCase):
         with patch.object(form2, 'get_api_app_id', return_value='test_id'), \
              patch.object(form2, 'get_api_app_key', return_value='test_key'):
             eps = form2.fetch_episodes(1636, page=1)
-            self.assertEqual(len(eps), 120)
-            self.assertTrue(form2._episodes_all_loaded)
-            # Ensure unique IDs and no duplicates
+            self.assertEqual(mock_get.call_count, 1)
+            self.assertFalse(form2._episodes_all_loaded)
             ep_ids = [e['id'] for e in eps]
             self.assertEqual(len(ep_ids), len(set(ep_ids)))
-            self.assertEqual(set(ep_ids), set(range(1, 121)))
+            self.assertTrue(set(ep_ids).issubset(set(range(1, 121))))
 
 
 if __name__ == '__main__':

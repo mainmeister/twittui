@@ -24,8 +24,10 @@ from twittui.cache import (
     upsert_normalized_episodes,
 )
 from twittui.config import (
+    TWIT_API_BASE_URL,
     TWIT_API_DOCS_URL,
     TWIT_API_KEY_URL,
+    TWIT_API_SPEC_URL,
     TWITTUI_HOMEPAGE_URL,
     load_twittui_dotenv,
     write_restricted_file,
@@ -81,8 +83,10 @@ __all__ = [
     "TRANSCRIPT_SLUG_MAP",
     "DEFAULT_SHOWS",
     "get_show_entry",
+    "TWIT_API_BASE_URL",
     "TWIT_API_KEY_URL",
     "TWIT_API_DOCS_URL",
+    "TWIT_API_SPEC_URL",
     "TWITTUI_HOMEPAGE_URL",
     "load_twittui_dotenv",
     "write_restricted_file",

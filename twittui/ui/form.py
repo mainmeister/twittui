@@ -36,6 +36,7 @@ from twittui.cache import (
     ensure_cache_schema,
     get_cache_db_path,
     save_normalized_episodes,
+    upsert_normalized_episodes,
 )
 from twittui.catalog import CatalogMixin
 from twittui.config import ConfigMixin, TWITTUI_HOMEPAGE_URL
@@ -307,6 +308,7 @@ class TwitTUIForm(
         self.show_combo = None
         self.fetch_button = None
         self.next_button = None
+        self.all_button = None
         self.search_label = None
         self.search_input = None
         self.search_button = None
@@ -355,6 +357,7 @@ class TwitTUIForm(
         self.progress_bar = None
         self.readme_cmd = None
         self.apib_cmd = None
+        self.api_docs_cmd = None
         self.api_key_cmd = None
         self.preferences_cmd = None
         self._preferences_window = None
@@ -683,6 +686,19 @@ class TwitTUIForm(
                 conn.commit()
         except (sqlite3.Error, TypeError, ValueError):
             _logger.debug("Failed saving cache entry (%s, %s)", category, cache_key, exc_info=True)
+
+    def _upsert_persistent_episode_page(self, show_id: str, episodes: list) -> None:
+        """Incrementally persist an archive page without rewriting the existing archive."""
+        db_path = getattr(self, '_cache_db_path', None) or get_cache_db_path(getattr(self, 'app_id', None))
+        if db_path == ':memory:' or not episodes:
+            return
+        try:
+            with sqlite3.connect(db_path, timeout=10.0) as conn:
+                ensure_cache_schema(conn, db_path=db_path)
+                upsert_normalized_episodes(conn, str(show_id), episodes, db_path=db_path)
+                conn.commit()
+        except (sqlite3.Error, TypeError, ValueError):
+            _logger.debug("Failed incrementally saving episode page for show %s", show_id, exc_info=True)
 
     def _delete_from_persistent_cache(self, category: str | None = None) -> None:
         """Clear entries from persistent SQLite database."""
@@ -1360,11 +1376,18 @@ class TwitTUIForm(
             style=Pack(margin=5),
             tooltip='Load the next page of older episodes for the selected show'
         )
+        self.all_button = toga.Button(
+            'All',
+            on_press=self.on_all_press,
+            style=Pack(margin=5),
+            tooltip='Fetch and display all episodes for the selected show'
+        )
         show_box = toga.Box(style=Pack(direction=ROW, margin=5))
         show_box.add(show_label)
         show_box.add(self.show_combo)
         show_box.add(fetch_button)
         show_box.add(self.next_button)
+        show_box.add(self.all_button)
 
         # Search section
         search_label = toga.Label(
@@ -1575,25 +1598,26 @@ class TwitTUIForm(
         self.readme_cmd = readme_cmd
         apib_cmd = toga.Command(
             self.on_open_apib,
-            text='View API Specification (twittv.apib)',
-            tooltip='View TWiT API Blueprint specification',
+            text='View API Specification (openapi.json)',
+            tooltip='View the current TWiT OpenAPI specification bundled with the app',
             group=toga.Group.HELP,
             section=0,
             order=2
         )
         self.apib_cmd = apib_cmd
-        api_key_cmd = toga.Command(
-            self.on_open_api_key_url,
-            text='Get TWiT API Key',
-            tooltip='Open TWiT API developer portal in browser to obtain API key',
+        api_docs_cmd = toga.Command(
+            self.on_open_api_docs_url,
+            text='Open TWiT API Reference',
+            tooltip='Open the official TWiT API reference in the browser',
             group=toga.Group.HELP,
             section=0,
             order=3
         )
-        self.api_key_cmd = api_key_cmd
+        self.api_docs_cmd = api_docs_cmd
+        self.api_key_cmd = api_docs_cmd
         self.commands.add(readme_cmd)
         self.commands.add(apib_cmd)
-        self.commands.add(api_key_cmd)
+        self.commands.add(api_docs_cmd)
 
         self.main_window.show()
         self.show_splash_screen('Loading TwitTUI. Initializing show catalog and episodes...', title='TWiT.tv TUI')
@@ -2051,13 +2075,11 @@ class TwitTUIForm(
             return
         self.load_episodes_for_selected_show()
 
-    def load_episodes_for_selected_show(self, callback=None) -> None:
+    def load_episodes_for_selected_show(self, callback=None, *, load_all=False) -> None:
         """Fetch and display episodes for currently selected show in the combo box.
 
-        Loads page 1 immediately under the modal wait dialog so the UI unlocks
-        right away, then asynchronously backfills any remaining pages in the
-        background without blocking the UI behind a modal wait screen and with
-        a single deferred SQLite persistence write.
+        Loads page 1 for normal selection, or progressively loads the archive
+        when explicitly requested, without blocking the UI during pagination.
         """
         self._cancel_hover_timer()
         token = self._next_episode_request()
@@ -2104,23 +2126,6 @@ class TwitTUIForm(
                     if cache_lock is not None:
                         cache_lock.release()
 
-            def fetch_all():
-                # Phase 1: fetch page 1 immediately; defer SQLite persistence across pages
-                # so multi-page shows persist once instead of incurring O(N^2) write amplification.
-                worker._defer_episodes_persist = True
-                batch = []
-                try:
-                    if token == self._episode_request:
-                        batch = worker.fetch_episodes(show_id, page=1) or []
-                except Exception as e:
-                    _logger.warning(f"Unexpected error loading episodes for show {show_id}: {e}")
-                finally:
-                    all_done = getattr(worker, '_episodes_all_loaded', False) or not batch or token != self._episode_request
-                    if all_done:
-                        worker._defer_episodes_persist = False
-                        _persist_worker_episodes()
-                return list(batch), 1
-
             released = False
 
             def _release_episode_wait() -> None:
@@ -2137,8 +2142,10 @@ class TwitTUIForm(
                 self.current_page = page_num
                 self._triangulation_rss_fallback = getattr(worker, '_triangulation_rss_fallback', False)
                 self._episodes_from_api = getattr(worker, '_episodes_from_api', False)
-                self._episodes_all_loaded = getattr(worker, '_episodes_all_loaded', False)
+                self._episodes_all_loaded = bool(getattr(worker, '_episodes_all_loaded', False))
                 status = getattr(worker, '_episode_api_status', '')
+                if not isinstance(status, str):
+                    status = ''
                 if getattr(self, 'api_status_label', None):
                     if status or self.api_status_label.text == getattr(self, '_episode_api_status', None):
                         self.api_status_label.text = status
@@ -2163,78 +2170,132 @@ class TwitTUIForm(
                     )
                 self.update_episodes_display()
 
-            def done_page_1(result):
-                page1_episodes: list = []
-                page_num = 1
-                should_backfill = False
-                try:
-                    if token == self._episode_request:
-                        if isinstance(result, tuple) and len(result) == 2:
-                            page1_episodes, page_num = result
-                        else:
-                            page1_episodes, page_num = (result if isinstance(result, list) else []), 1
-                        _apply_episodes_to_ui(list(page1_episodes), page_num)
-                        should_backfill = bool(page1_episodes) and not self._episodes_all_loaded
-                finally:
-                    # Unlock the UI immediately after page 1 (never hold modal wait across multi-page backfill)
-                    _release_episode_wait()
+            all_episodes: list = []
+            seen_keys: set = set()
 
-                if not should_backfill:
+            def _set_archive_status(state: str, api_status: str = '') -> None:
+                label = getattr(self, 'api_status_label', None)
+                if not label:
+                    return
+                count = len(all_episodes)
+                if state == 'loading':
+                    message = (
+                        f'Loaded {count} episodes for {selected_show}; loading all episodes. '
+                        'API rate limits may delay additional pages.'
+                    )
+                elif state == 'complete':
+                    message = f'Loaded all {count} episodes for {selected_show}.'
+                elif state == 'page':
+                    message = f'Loaded {count} episodes for {selected_show}; use Next or All to load more.'
+                else:
+                    message = f'Loaded {count} episodes for {selected_show}; archive is incomplete.'
+                if api_status:
+                    message = f'{message} {api_status}'
+                label.text = message
+
+            def _finish_backfill(*, complete: bool, api_status: str = '', failure: str = '') -> None:
+                worker._defer_episodes_persist = False
+                if token != self._episode_request:
+                    return
+                self._episodes_backfilling = False
+                if complete:
+                    _persist_worker_episodes()
+                    _set_archive_status('complete', api_status)
+                else:
+                    self._episodes_all_loaded = False
+                    _set_archive_status('incomplete', api_status or failure)
+
+            def _fetch_page(page_num: int):
+                def fetch_episode_page():
+                    if token != self._episode_request:
+                        return {'stale': True}
+                    worker._defer_episodes_persist = load_all
+                    try:
+                        with api_rate_limiter.suppress_wait_notifications():
+                            page_episodes = worker.fetch_episodes(show_id, page=page_num) or []
+                        persist_page = getattr(worker, '_upsert_persistent_episode_page', None)
+                        if load_all and getattr(worker, '_episodes_from_api', False) and callable(persist_page):
+                            cache_lock = getattr(self, '_cache_lock', None)
+                            if cache_lock is not None:
+                                with cache_lock:
+                                    if token == self._episode_request:
+                                        persist_page(show_id_key, list(page_episodes))
+                            elif token == self._episode_request:
+                                persist_page(show_id_key, list(page_episodes))
+                        status = getattr(worker, '_episode_api_status', '')
+                        return {
+                            'episodes': list(page_episodes),
+                            'complete': bool(getattr(worker, '_episodes_all_loaded', False)),
+                            'status': status if isinstance(status, str) else '',
+                        }
+                    except Exception as e:
+                        _logger.warning(f"Unexpected error loading episode page {page_num} for show {show_id}: {e}")
+                        return {'episodes': [], 'complete': False, 'status': '', 'error': str(e)}
+                return fetch_episode_page
+
+            def _done_page(page_num: int, result) -> None:
+                if token != self._episode_request or (isinstance(result, dict) and result.get('stale')):
+                    worker._defer_episodes_persist = False
+                    return
+                result = result if isinstance(result, dict) else {}
+                page_episodes = result.get('episodes') or []
+                api_status = result.get('status') or ''
+                failure = result.get('error') or ''
+                if failure:
+                    _apply_episodes_to_ui(list(all_episodes), page_num - 1 if page_num > 1 else 1)
+                    _finish_backfill(complete=False, api_status=api_status, failure=failure)
+                    return
+
+                for episode in page_episodes:
+                    key = self._episode_cache_key(episode)
+                    if key is None or key not in seen_keys:
+                        all_episodes.append(episode)
+                        if key is not None:
+                            seen_keys.add(key)
+
+                _apply_episodes_to_ui(list(all_episodes), page_num)
+                page_complete = bool(result.get('complete'))
+                if not load_all:
+                    worker._defer_episodes_persist = False
+                    self._episodes_backfilling = False
+                    if page_complete:
+                        _persist_worker_episodes()
+                        _set_archive_status('complete', api_status)
+                    else:
+                        _set_archive_status('page', api_status)
+                    return
+                if not page_episodes and not page_complete:
+                    _finish_backfill(
+                        complete=False,
+                        api_status=api_status,
+                        failure=f'Page {page_num} returned no episodes while more were expected.',
+                    )
+                    return
+                if page_complete:
+                    _finish_backfill(complete=True, api_status=api_status)
                     return
 
                 self._episodes_backfilling = True
+                _set_archive_status('loading', api_status)
+                _schedule_page(page_num + 1)
 
-                def fetch_remaining():
-                    extra_episodes = []
-                    page = page_num + 1
-                    last_batch = []
-                    worker._defer_episodes_persist = True
-                    try:
-                        with api_rate_limiter.suppress_wait_notifications():
-                            while token == self._episode_request:
-                                last_batch = worker.fetch_episodes(show_id, page=page) or []
-                                if not last_batch:
-                                    break
-                                extra_episodes.extend(last_batch)
-                                if getattr(worker, '_episodes_all_loaded', False):
-                                    break
-                                page += 1
-                    except Exception as e:
-                        _logger.warning(f"Unexpected error backfilling episodes for show {show_id}: {e}")
-                    finally:
-                        worker._defer_episodes_persist = False
-                        _persist_worker_episodes()
-                    return extra_episodes, page if last_batch else max(page_num, page - 1)
+            def _page_failed(page_num: int, error: Exception) -> None:
+                if token != self._episode_request:
+                    return
+                _logger.warning(f"Unexpected error loading episode page {page_num} for show {show_id}: {error}")
+                _done_page(page_num, {'episodes': [], 'complete': False, 'status': '', 'error': str(error)})
 
-                def _finish_backfill() -> None:
-                    if token == self._episode_request:
-                        self._episodes_backfilling = False
-                    worker._defer_episodes_persist = False
-                    _persist_worker_episodes()
+            def _schedule_page(page_num: int, on_finally=None) -> None:
+                self._call_run_network(
+                    _fetch_page(page_num),
+                    lambda result: _done_page(page_num, result),
+                    on_error=lambda error: _page_failed(page_num, error),
+                    on_finally=on_finally,
+                )
 
-                def done_remaining(rem_result):
-                    try:
-                        if token != self._episode_request:
-                            return
-                        if isinstance(rem_result, tuple) and len(rem_result) == 2:
-                            extra_episodes, final_page = rem_result
-                        else:
-                            extra_episodes, final_page = (rem_result if isinstance(rem_result, list) else []), page_num
-                        combined = list(page1_episodes)
-                        seen_keys = {self._episode_cache_key(e) for e in combined if self._episode_cache_key(e) is not None}
-                        for ep in (extra_episodes or []):
-                            k = self._episode_cache_key(ep)
-                            if not k or k not in seen_keys:
-                                combined.append(ep)
-                                if k:
-                                    seen_keys.add(k)
-                        _apply_episodes_to_ui(combined, final_page)
-                    finally:
-                        _finish_backfill()
-
-                self._call_run_network(fetch_remaining, done_remaining, on_finally=_finish_backfill)
-
-            self._call_run_network(fetch_all, done_page_1, on_finally=_release_episode_wait)
+            if load_all:
+                _set_archive_status('loading')
+            _schedule_page(1, on_finally=_release_episode_wait)
         else:
             self.current_episodes = []
             self.update_episodes_display()
@@ -2294,6 +2355,15 @@ class TwitTUIForm(
                 return []
 
         self._call_run_network(_safe_fetch_next, done, on_finally=_release_next_wait)
+
+    def on_all_press(self, widget) -> None:
+        """Fetch and display all episodes for the currently selected show."""
+        selected_show = self._selected_show_name()
+        if not selected_show or not hasattr(self, 'show_ids') or selected_show not in self.show_ids:
+            return
+        if getattr(self, 'search_input', None):
+            self.search_input.value = ''
+        self.load_episodes_for_selected_show(load_all=True)
 
     def _append_episode_page(self, token, next_page, new_episodes):
         if token != self._episode_request:

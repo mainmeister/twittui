@@ -498,7 +498,7 @@ class TestArchitectureSuggestions(unittest.TestCase):
         # Shows catalog arrives -> spawns initial episodes + 4 bounded-concurrency background date jobs
         shows_work, shows_done = jobs.pop(0)
         shows_done(shows_work())
-        ep_jobs = [j for j in jobs if "fetch_all" in getattr(j[0], "__name__", "")]
+        ep_jobs = [j for j in jobs if "fetch_episode_page" in getattr(j[0], "__name__", "")]
         date_jobs = [j for j in jobs if j not in ep_jobs]
         self.assertEqual(len(ep_jobs), 1)
         self.assertEqual(len(date_jobs), 4)
@@ -643,7 +643,8 @@ class TestArchitectureSuggestions(unittest.TestCase):
                  patch.object(form2, "fetch_show_rss_items", return_value=[]), \
                  patch.object(form2, "fetch_club_twit_rss_items", return_value=[]), \
                  patch("twittui_form.load_twittui_dotenv"):
-                hits = form2.search_episodes("photonics", show_name="All TWiT.tv Shows")
+                with patch("twittui.catalog.api_rate_limiter.get", return_value=SimpleNamespace(status_code=503)):
+                    hits = form2.search_episodes("photonics", show_name="All TWiT.tv Shows")
                 self.assertEqual([h["id"] for h in hits], ["9001"])
 
             # Clearing episodes cache clears FTS5, runs VACUUM/checkpoint, shrinks total DB+WAL footprint, and keeps 0o600
@@ -819,7 +820,7 @@ class TestArchitectureSuggestions(unittest.TestCase):
             self.assertEqual(captured_out.getvalue(), "")
             content = pathlib.Path(log_path).read_text(encoding="utf-8")
             self.assertIn("Unable to create cache directory", content)
-            self.assertIn("Error testing TWiT API credentials: boom", content)
+            self.assertIn("Error testing TWiT API connection: boom", content)
 
     def test_packaging_hygiene_and_ci_workflow(self) -> None:
         """Verify consolidated pyproject.toml (no setup.py), headless-safe deps, .gitignore, installer, and CI."""

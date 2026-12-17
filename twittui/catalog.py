@@ -17,7 +17,7 @@ from twittui.cache import (
     _shows_cache_key_hash,
     episode_cache_key,
 )
-from twittui.config import load_twittui_dotenv
+from twittui.config import TWIT_API_BASE_URL
 from twittui.logging_config import get_logger
 from twittui.shows import (
     DEFAULT_SHOWS,
@@ -26,6 +26,8 @@ from twittui.shows import (
 )
 
 _logger = get_logger("catalog")
+API_SEARCH_PAGE_SIZE = 100
+API_SEARCH_MAX_PAGES = 5
 
 
 class CatalogMixin:
@@ -38,19 +40,7 @@ class CatalogMixin:
                 self.api_status_label.text = message
 
         try:
-            compat_attr('load_twittui_dotenv', load_twittui_dotenv)()
-            app_id = self.get_api_app_id()
-            app_key = self.get_api_app_key()
-
-            if not app_id or not app_key:
-                _logger.info("API credentials not found in settings or .env file, using default shows")
-                set_status('Shows API credentials missing; using fallback show list.')
-                self.show_ids = {name: sid for name, sid in compat_attr('DEFAULT_SHOWS', DEFAULT_SHOWS)}
-                self.show_active = {name: None for name in self.show_ids}
-                self.show_date_bounds = {name: (None, None) for name in self.show_ids}
-                return sorted(self.show_ids, key=str.casefold)
-
-            cache_key = _shows_cache_key_hash(app_id, app_key)
+            cache_key = _shows_cache_key_hash('public-api', 'no-auth')
             if getattr(self, '_shows_cache', None) is not None:
                 cached_data = self._shows_cache.get(cache_key) if isinstance(self._shows_cache, dict) else None
                 if cached_data is not None:
@@ -59,13 +49,9 @@ class CatalogMixin:
                     self.show_date_bounds = dict(cached_data.get('show_date_bounds', {}))
                     return list(cached_data.get('shows', []))
 
-            headers = {
-                'Accept': 'application/json',
-                'app-id': app_id,
-                'app-key': app_key
-            }
+            headers = {'Accept': 'application/json'}
 
-            url = 'https://twit.tv/api/v1.0/shows?page=1&range=1000'
+            url = f'{TWIT_API_BASE_URL}/shows?page=1&range=1000'
             visited = set()
             show_ids = {}
             show_active = {}
@@ -73,7 +59,7 @@ class CatalogMixin:
             while url:
                 parsed = urllib.parse.urlsplit(url)
                 query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
-                if (parsed.scheme != 'https' or parsed.netloc != 'twit.tv' or
+                if (parsed.scheme != 'https' or parsed.netloc != urllib.parse.urlsplit(TWIT_API_BASE_URL).netloc or
                         parsed.path not in ('/api/v1.0/shows', '/api/v1.0/shows/') or
                         parsed.fragment or set(query) - {'page', 'range'} or
                         ('page' in query and (len(query['page']) != 1 or not query['page'][0].isdigit() or int(query['page'][0]) < 1)) or
@@ -210,23 +196,14 @@ class CatalogMixin:
             _logger.warning(f"Error fetching show archive dates: {e}")
             return None
 
-    def test_api_credentials(self, app_id: str, app_key: str) -> tuple[bool, str]:
-        """Validate TWiT API Application ID and Key against TWiT REST API."""
-        app_id = (app_id or '').strip()
-        app_key = (app_key or '').strip()
-
-        if not app_id or not app_key:
-            return False, "Failed: Missing API Application ID or Application Key.\nPlease enter both credentials before testing."
-
-        headers = {
-            'Accept': 'application/json',
-            'app-id': app_id,
-            'app-key': app_key,
-            'User-Agent': 'Mozilla/5.0 (compatible; TwitTUI/1.0)'
-        }
-
+    def test_api_credentials(self, app_id: str = '', app_key: str = '') -> tuple[bool, str]:
+        """Check connectivity to TWiT's public API; credential arguments are ignored for compatibility."""
         try:
-            resp = api_rate_limiter.get('https://twit.tv/api/v1.0/shows?page=1&range=1', headers=headers, timeout=10)
+            resp = api_rate_limiter.get(
+                f'{TWIT_API_BASE_URL}/shows?page=1&range=1',
+                headers={'Accept': 'application/json'},
+                timeout=10,
+            )
             if resp.status_code == 200:
                 data = resp.json()
                 show_count = 0
@@ -236,9 +213,7 @@ class CatalogMixin:
                         show_count = int(raw_count)
                     elif isinstance(data.get('shows'), list):
                         show_count = len(data['shows'])
-                return True, f"Passed: TWiT API credentials verified successfully!\nVerified access to {show_count} shows on the TWiT API."
-            elif resp.status_code in (401, 403):
-                return False, f"Failed: TWiT API authentication rejected (HTTP {resp.status_code}).\nPlease check that your Application ID and Key are correct."
+                return True, f"Passed: TWiT public API is available.\nVerified access to {show_count} shows on the TWiT API."
             else:
                 return False, f"Failed: TWiT API returned HTTP status {resp.status_code} ({resp.reason})."
         except requests.exceptions.Timeout:
@@ -246,8 +221,8 @@ class CatalogMixin:
         except requests.exceptions.RequestException as e:
             return False, f"Failed: Network error communicating with TWiT API: {e}"
         except Exception as e:
-            _logger.warning("Error testing TWiT API credentials: %s", e, exc_info=True)
-            return False, f"Failed: Error testing TWiT API credentials: {e}"
+            _logger.warning("Error testing TWiT API connection: %s", e, exc_info=True)
+            return False, f"Failed: Error testing TWiT API connection: {e}"
 
     def _episode_cache_key(self, ep):
         return episode_cache_key(ep)
@@ -298,17 +273,8 @@ class CatalogMixin:
         if ep_id_str in self._episode_detail_cache:
             return self._episode_detail_cache[ep_id_str]
         try:
-            compat_attr('load_twittui_dotenv', load_twittui_dotenv)()
-            app_id = self.get_api_app_id()
-            app_key = self.get_api_app_key()
-            if not app_id or not app_key:
-                return None
-            headers = {
-                'Accept': 'application/json',
-                'app-id': app_id,
-                'app-key': app_key
-            }
-            url = f'https://twit.tv/api/v1.0/episodes/{episode_id}'
+            headers = {'Accept': 'application/json'}
+            url = f'{TWIT_API_BASE_URL}/episodes/{episode_id}'
             response = api_rate_limiter.get(url, headers=headers, timeout=8)
             if response.status_code == 200:
                 data = response.json()
@@ -431,16 +397,9 @@ class CatalogMixin:
                     break
 
         try:
-            compat_attr('load_twittui_dotenv', load_twittui_dotenv)()
-            app_id = self.get_api_app_id()
-            app_key = self.get_api_app_key()
+            headers = {'Accept': 'application/json'}
 
-            if app_id and app_key and show_id and (not page or int(page) <= 1 or getattr(self, '_episodes_from_api', False)):
-                headers = {
-                    'Accept': 'application/json',
-                    'app-id': app_id,
-                    'app-key': app_key
-                }
+            if show_id and (not page or int(page) <= 1 or getattr(self, '_episodes_from_api', False)):
 
                 # Always fetch and cache canonical newest-first pages unless caller
                 # explicitly passes a sort parameter; UI sort selections (Date/Number/
@@ -459,8 +418,6 @@ class CatalogMixin:
                     [] if defer_first_page_reconciliation
                     else self._episodes_cache.get(show_id_key, [])
                 )
-                cached_keys = {self._episode_cache_key(e) for e in cached_list if self._episode_cache_key(e) is not None}
-
                 if page > 1 and cached_list and getattr(self, '_episodes_all_loaded', False):
                     start_idx = (page - 1) * page_size
                     end_idx = page * page_size
@@ -475,7 +432,7 @@ class CatalogMixin:
                         self._episode_api_status = ''
                         return []
 
-                url = f'https://twit.tv/api/v1.0/episodes?filter[shows]={show_id}&page={page}&range={page_size}'
+                url = f'{TWIT_API_BASE_URL}/episodes?filter[shows]={show_id}&page={page}&range={page_size}'
                 if sort:
                     url += f'&sort={sort}'
                 response = api_rate_limiter.get(url, headers=headers, timeout=(10, 60))
@@ -491,121 +448,20 @@ class CatalogMixin:
                     next_link = (data.get('_links') or {}).get('next')
 
                     if page == 1 and cached_list:
-                        fetched_pages: set[int] = {1}
-                        last_fetched_page = 1
-                        hit_cache = False
-                        new_items = []
-                        tail_new_items = []
-                        seen_new_keys: set = set()
-                        for ep in episodes:
-                            k = self._episode_cache_key(ep)
-                            if k and k in cached_keys:
-                                hit_cache = True
+                        merged = []
+                        seen_keys: set = set()
+                        for ep in (*episodes, *cached_list):
+                            key = self._episode_cache_key(ep)
+                            if key is not None and key in seen_keys:
                                 continue
-                            if not k or k not in seen_new_keys:
-                                if hit_cache:
-                                    tail_new_items.append(ep)
-                                else:
-                                    new_items.append(ep)
-                                if k:
-                                    seen_new_keys.add(k)
-
-                        if hit_cache:
-                            merged = new_items + cached_list + tail_new_items
-                        else:
-                            accumulated = list(new_items)
-                            tail_acc = list(tail_new_items)
-                            curr_page = 2
-                            while next_link and not hit_cache:
-                                fetched_pages.add(curr_page)
-                                last_fetched_page = curr_page
-                                n_url = f'https://twit.tv/api/v1.0/episodes?filter[shows]={show_id}&page={curr_page}&range={page_size}'
-                                if sort:
-                                    n_url += f'&sort={sort}'
-                                n_resp = api_rate_limiter.get(n_url, headers=headers, timeout=(10, 60))
-                                if n_resp.status_code != 200:
-                                    break
-                                n_data = n_resp.json()
-                                if not isinstance(n_data, dict) or not isinstance(n_data.get('episodes'), list):
-                                    break
-                                page_eps = self._parse_api_episodes(n_data.get('episodes', []))
-                                for ep in page_eps:
-                                    k = self._episode_cache_key(ep)
-                                    if k and k in cached_keys:
-                                        hit_cache = True
-                                        continue
-                                    if not k or k not in seen_new_keys:
-                                        if hit_cache:
-                                            tail_acc.append(ep)
-                                        else:
-                                            accumulated.append(ep)
-                                        if k:
-                                            seen_new_keys.add(k)
-                                next_link = (n_data.get('_links') or {}).get('next')
-                                curr_page += 1
-
-                            merged = accumulated + cached_list + tail_acc
-
-                        seen_keys = {self._episode_cache_key(e) for e in merged if self._episode_cache_key(e) is not None}
-                        total_count = int(count) if str(count).isdigit() else None
-                        total_pages = (total_count + page_size - 1) // page_size if total_count is not None else None
-
-                        if total_count is not None and len(seen_keys) < total_count:
-                            for p in range(2, total_pages + 1):
-                                if len(seen_keys) >= total_count:
-                                    break
-                                if p in fetched_pages:
-                                    continue
-                                fetched_pages.add(p)
-                                n_url = f'https://twit.tv/api/v1.0/episodes?filter[shows]={show_id}&page={p}&range={page_size}'
-                                if sort:
-                                    n_url += f'&sort={sort}'
-                                n_resp = api_rate_limiter.get(n_url, headers=headers, timeout=(10, 60))
-                                if n_resp.status_code != 200:
-                                    break
-                                n_data = n_resp.json()
-                                if not isinstance(n_data, dict) or not isinstance(n_data.get('episodes'), list):
-                                    break
-                                page_eps = self._parse_api_episodes(n_data.get('episodes', []))
-                                for ep in page_eps:
-                                    k = self._episode_cache_key(ep)
-                                    if not k or k not in seen_keys:
-                                        merged.append(ep)
-                                        if k:
-                                            seen_keys.add(k)
-                        elif total_count is None and next_link:
-                            curr_page = max(2, last_fetched_page + 1)
-                            while next_link:
-                                if curr_page in fetched_pages:
-                                    curr_page += 1
-                                    continue
-                                fetched_pages.add(curr_page)
-                                n_url = f'https://twit.tv/api/v1.0/episodes?filter[shows]={show_id}&page={curr_page}&range={page_size}'
-                                if sort:
-                                    n_url += f'&sort={sort}'
-                                n_resp = api_rate_limiter.get(n_url, headers=headers, timeout=(10, 60))
-                                if n_resp.status_code != 200:
-                                    break
-                                n_data = n_resp.json()
-                                if not isinstance(n_data, dict) or not isinstance(n_data.get('episodes'), list):
-                                    break
-                                page_eps = self._parse_api_episodes(n_data.get('episodes', []))
-                                for ep in page_eps:
-                                    k = self._episode_cache_key(ep)
-                                    if not k or k not in seen_keys:
-                                        merged.append(ep)
-                                        if k:
-                                            seen_keys.add(k)
-                                next_link = (n_data.get('_links') or {}).get('next')
-                                curr_page += 1
-
+                            merged.append(ep)
+                            if key is not None:
+                                seen_keys.add(key)
                         self._episodes_cache[show_id_key] = merged
                         if not getattr(self, '_defer_episodes_persist', False):
                             self._save_to_persistent_cache('episodes', show_id_key, merged)
-                        self._episodes_all_loaded = (
-                            len(seen_keys) >= total_count if total_count is not None
-                            else not next_link
-                        )
+                        total_count = int(count) if str(count).isdigit() else None
+                        self._episodes_all_loaded = len(merged) >= total_count if total_count is not None else not next_link
                         self._episode_api_status = ''
                         return merged
                     else:
@@ -804,37 +660,75 @@ class CatalogMixin:
                 _logger.debug("Ignored exception in %s", 'TwitTUIForm.search_episodes', exc_info=True)
 
         # Tier 1: TWiT REST API Search Endpoint
+        search_items = []
+        api_search_complete = False
         try:
-            compat_attr('load_twittui_dotenv', load_twittui_dotenv)()
-            app_id = self.get_api_app_id()
-            app_key = self.get_api_app_key()
-
-            if app_id and app_key:
+            if query_str:
                 if not hasattr(self, '_api_search_cache') or not isinstance(self._api_search_cache, dict):
                     self._api_search_cache = {}
                 search_cache_key = query_str.strip().lower()
                 if search_cache_key in self._api_search_cache:
                     search_items = self._api_search_cache[search_cache_key]
+                    api_search_complete = True
                 else:
-                    headers = {
-                        'Accept': 'application/json',
-                        'app-id': app_id,
-                        'app-key': app_key
-                    }
-                    encoded_query = urllib.parse.quote(query_str)
-                    url = f'https://twit.tv/api/v1.0/search/{encoded_query}?range=1000000'
-                    resp = api_rate_limiter.get(url, headers=headers, timeout=10)
-                    if resp.status_code == 200:
+                    headers = {'Accept': 'application/json'}
+                    encoded_query = urllib.parse.quote(query_str, safe='')
+                    base_url = f'{TWIT_API_BASE_URL}/search/{encoded_query}'
+                    expected_path = urllib.parse.urlsplit(base_url).path
+                    base_origin = urllib.parse.urlsplit(TWIT_API_BASE_URL)
+                    url = f'{base_url}?page=1&range={API_SEARCH_PAGE_SIZE}'
+                    visited_pages = set()
+                    expected_count = None
+                    search_items = []
+                    for _ in range(API_SEARCH_MAX_PAGES):
+                        parsed = urllib.parse.urlsplit(url)
+                        query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+                        page_values = query.get('page', [])
+                        if (parsed.scheme != 'https' or parsed.netloc != base_origin.netloc
+                                or parsed.path != expected_path or parsed.fragment
+                                or set(query) - {'page', 'range'} or len(page_values) != 1
+                                or not page_values[0].isdigit()):
+                            break
+                        page_number = int(page_values[0])
+                        if page_number in visited_pages or query.get('range', [str(API_SEARCH_PAGE_SIZE)]) != [str(API_SEARCH_PAGE_SIZE)]:
+                            break
+                        visited_pages.add(page_number)
+                        resp = api_rate_limiter.get(url, headers=headers, timeout=(10, 30))
+                        if resp.status_code != 200:
+                            break
                         data = resp.json()
-                        search_items = data.get('search', [])
-                        if isinstance(search_items, list):
-                            self._api_search_cache[search_cache_key] = search_items
-                            self._save_to_persistent_cache('api_search', search_cache_key, search_items)
-                    else:
-                        search_items = []
+                        if not isinstance(data, dict) or not isinstance(data.get('search'), list):
+                            break
+                        page_items = [item for item in data['search'] if isinstance(item, dict)]
+                        search_items.extend(page_items)
+                        count_value = data.get('count')
+                        if str(count_value).isdigit():
+                            expected_count = int(count_value)
+                        next_link = (data.get('_links') or {}).get('next')
+                        if not next_link:
+                            api_search_complete = expected_count is None or len(search_items) >= expected_count
+                            break
+                        next_href = next_link.get('href') if isinstance(next_link, dict) else None
+                        next_url = urllib.parse.urljoin(url, next_href) if isinstance(next_href, str) else ''
+                        next_parsed = urllib.parse.urlsplit(next_url)
+                        next_query = urllib.parse.parse_qs(next_parsed.query, keep_blank_values=True)
+                        next_pages = next_query.get('page', [])
+                        if (next_parsed.scheme != 'https' or next_parsed.netloc != base_origin.netloc
+                                or next_parsed.path != expected_path or next_parsed.fragment
+                                or set(next_query) - {'page', 'range'} or len(next_pages) != 1
+                                or not next_pages[0].isdigit() or int(next_pages[0]) != page_number + 1
+                                or next_query.get('range', [str(API_SEARCH_PAGE_SIZE)]) != [str(API_SEARCH_PAGE_SIZE)]):
+                            break
+                        url = next_url
+
+                    if api_search_complete:
+                        self._api_search_cache[search_cache_key] = search_items
+                        self._save_to_persistent_cache('api_search', search_cache_key, search_items)
 
                 if isinstance(search_items, list):
                     for item in search_items:
+                        if not isinstance(item, dict):
+                            continue
                         item_type = item.get('type')
                         if item_type and item_type != 'episode':
                             continue
@@ -879,6 +773,9 @@ class CatalogMixin:
                         add_result(ep_info)
         except Exception as e:
             _logger.warning(f"Error searching API: {e}")
+
+        if search_items and not api_search_complete and getattr(self, 'api_status_label', None):
+            self.api_status_label.text = 'Search results may be incomplete; a later API page could not be loaded.'
 
         fuzzy_enabled = self.is_fuzzy_search_enabled()
         phonetic_enabled = self.is_phonetic_search_enabled()

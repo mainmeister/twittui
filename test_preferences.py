@@ -11,7 +11,6 @@ os.environ.setdefault('TOGA_BACKEND', 'toga_textual')
 
 import toga
 from toga_textual_backend import (
-    TextualDialogScreen,
     TextualSelectFolderScreen,
     patch_toga_textual,
 )
@@ -45,6 +44,9 @@ class TestPreferences(unittest.TestCase):
 
     def test_settings_are_in_preferences_not_main_window(self) -> None:
         main_children = self.form.main_window.content.children
+        self.assertIsNone(self.form.app_id_input)
+        self.assertIsNone(self.form.app_key_input)
+        self.assertIsNone(self.form.test_api_button)
 
         self.assertNotIn(self.form.settings_box, main_children)
         self.assertIn(self.form.progress_bar, main_children)
@@ -97,7 +99,7 @@ class TestPreferences(unittest.TestCase):
 
 
 class TestTUIPreferencesLive(unittest.TestCase):
-    """End-to-end Textual pilot tests verifying Preferences navigation, editing, dialogs, and persistence in --tui."""
+    """End-to-end Textual pilot tests verifying Preferences navigation, editing, and persistence in --tui."""
 
     def setUp(self) -> None:
         patch_toga_textual()
@@ -156,9 +158,6 @@ class TestTUIPreferencesLive(unittest.TestCase):
 
                     # Verify all Preferences controls are mounted in the live Textual screen DOM
                     for widget in (
-                        form.app_id_input,
-                        form.app_key_input,
-                        form.test_api_button,
                         form.url_input,
                         form.show_url_button,
                         form.dest_input,
@@ -232,8 +231,8 @@ class TestTUIPreferencesLive(unittest.TestCase):
                     by_name = {cmd.title: cmd for cmd in sys_cmds}
                     self.assertIn('Preferences', by_name)
                     self.assertIn('View README Documentation', by_name)
-                    self.assertIn('View API Specification (twittv.apib)', by_name)
-                    self.assertIn('Get TWiT API Key', by_name)
+                    self.assertIn('View API Specification (openapi.json)', by_name)
+                    self.assertIn('Open TWiT API Reference', by_name)
 
                     by_name['Preferences'].callback()
                     await pilot.pause()
@@ -254,8 +253,6 @@ class TestTUIPreferencesLive(unittest.TestCase):
                     form.show_preferences_window()
                     await pilot.pause()
 
-                    form.app_id_input.value = 'tui_app_id_123'
-                    form.app_key_input.value = 'tui_secret_key_456'
                     form.url_input.value = 'club_secret_token'
                     form.block_input.value = '16384'
                     form.rate_limit_input.value = '9'
@@ -270,8 +267,6 @@ class TestTUIPreferencesLive(unittest.TestCase):
                     form.show_preferences_window()
                     await pilot.pause()
 
-                    self.assertEqual(form.app_id_input.value, 'tui_app_id_123')
-                    self.assertEqual(form.app_key_input.value, 'tui_secret_key_456')
                     self.assertEqual(form.url_input.value, 'club_secret_token')
                     self.assertEqual(form.block_input.value, '16384')
                     self.assertEqual(form.rate_limit_input.value, '9')
@@ -284,8 +279,8 @@ class TestTUIPreferencesLive(unittest.TestCase):
         from dotenv import dotenv_values
         self.assertTrue(os.path.isfile(self.env_file))
         parsed_env = dotenv_values(self.env_file)
-        self.assertEqual(parsed_env.get('TWITAPI_APPLICATIONID'), 'tui_app_id_123')
-        self.assertEqual(parsed_env.get('TWITAPI_APPLICATIONKEYS'), 'tui_secret_key_456')
+        self.assertIsNone(parsed_env.get('TWITAPI_APPLICATIONID'))
+        self.assertIsNone(parsed_env.get('TWITAPI_APPLICATIONKEYS'))
         self.assertEqual(
             parsed_env.get('twitcluburl'),
             'https://twit.memberfulcontent.com/rss/9041?auth=club_secret_token',
@@ -296,7 +291,7 @@ class TestTUIPreferencesLive(unittest.TestCase):
         self.assertEqual(parsed_env.get('TWITCLUBSHOWFOLDERS'), '1')
         self.assertEqual(parsed_env.get('TWITFUZZYSEARCH'), '0')
 
-    def test_tui_preferences_browse_folder_and_test_api_modals_and_clear_cache(self) -> None:
+    def test_tui_preferences_browse_folder_and_clear_cache(self) -> None:
         target_subdir = Path(self._tmp_dir.name) / 'ChosenDownloads'
         target_subdir.mkdir(parents=True, exist_ok=True)
         form = self._make_form('org.twit.tui-prefs-modals')
@@ -338,15 +333,7 @@ class TestTUIPreferencesLive(unittest.TestCase):
                     self.assertIs(app.screen, prefs_screen)
                     self.assertEqual(Path(form.dest_input.value).resolve(), target_subdir.resolve())
 
-                    # 3. Test API modal dialog pushed over Preferences and dismissed cleanly without AsyncResult error
-                    form.show_api_test_dialog(True, 'Passed: Verified credentials.')
-                    await pilot.pause()
-                    self.assertIsInstance(app.screen, TextualDialogScreen)
-                    await pilot.press('enter')
-                    await pilot.pause()
-                    self.assertIs(app.screen, prefs_screen)
-
-                    # 4. Clear Cache button clears in-memory cache and updates status
+                    # 3. Clear Cache button clears in-memory cache and updates status
                     form.clear_cache_button._impl.native.press()
                     await pilot.pause()
                     self.assertIsNone(form._shows_cache)

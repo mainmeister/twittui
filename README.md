@@ -38,14 +38,14 @@ This document serves two primary audiences:
   - [Media Resolution Engine & Extraction Heuristics](#media-resolution-engine--extraction-heuristics)
   - [Asynchronous Streaming & Multi-Threaded Batch Downloader](#asynchronous-streaming--multi-threaded-batch-downloader)
   - [Filesystem Sanitization & Naming Pipeline](#filesystem-sanitization--naming-pipeline)
-  - [REST API Blueprint Integration (`twittv.apib`)](#rest-api-blueprint-integration-twittvapib)
+  - [Public REST API Integration (`openapi.json`)](#public-rest-api-integration-openapijson)
   - [Environment Variables & Configuration Schema](#environment-variables--configuration-schema)
   - [Automated Testing & Quality Assurance](#automated-testing--quality-assurance)
 - [Known Issues & Troubleshooting](#known-issues--troubleshooting)
   - [GTK Module & Backend Warnings](#gtk-module--backend-warnings)
   - [PyGObject & Gdk Introspection Namespace Collisions](#pygobject--gdk-introspection-namespace-collisions)
   - [Python Built Without Shared Library (`--enable-shared`)](#python-built-without-shared-library---enable-shared)
-  - [Missing API Credentials Fallback](#missing-api-credentials-fallback)
+  - [Public API Unavailable Fallback](#public-api-unavailable-fallback)
   - [VLC / Streamer Path Resolution](#vlc--streamer-path-resolution)
 - [License & Credits](#license--credits)
 
@@ -53,8 +53,8 @@ This document serves two primary audiences:
 
 ## Core Capabilities
 
-- **Show Catalog Navigation**: Browse active and legacy TWiT.tv productions with automatic fallback to static show catalogs when offline or unauthenticated. Displays formatted status tags (`[Active ...]` / `[Ended ...]`) with start and end date bounds.
-- **High-Efficiency API Pagination**: Retrieves the complete show catalog in a single request (`page=1&range=1000`) and episodes in reliable blocks of 50 (`range=50`) iteratively until all episodes have been loaded, maintaining a strict rate limit of 5 API calls per rolling minute.
+- **Show Catalog Navigation**: Browse active and legacy TWiT.tv productions with the public, credential-free API and automatic fallback to the static show catalog when the service is unavailable. Displays formatted status tags (`[Active ...]` / `[Ended ...]`) with start and end date bounds.
+- **Bounded API Pagination**: Retrieves the show catalog in a single request (`page=1&range=1000`) and initially loads one 50-episode page per selected show. Use **Next** for another page or **All** for progressive archive loading; search follows at most five validated 100-result pages. The local safety limit defaults to 5 requests per rolling minute; TWiT does not publish a per-minute quota.
 - **Tiered Multi-Engine Search Pipeline**: Combines exact substring matching, ranked fuzzy subsequence scoring (`fzf`-style local sequence alignment and Levenshtein edit distance), and Double Metaphone phonetic matching in pure Python. Delivers precise results for accurate terms while transparently resolving typos and phonetic misspellings (e.g., `ballacer` → `ballecer`, `secruity` → `security`).
 - **Interactive Search Match Preview & KWIC Snippets**: Displays an instant search match summary banner inside episode hover popup dialogs. Communicates the matched field (Title, Hosts/Guests, Topics, Description/Show Notes), match classification (Exact, Fuzzy similarity %, or Phonetic correlation), and an auto-aligned Keyword-in-Context (KWIC) excerpt with automated GTK cursor positioning.
 - **Episode Metadata Hover Preview**: Hovering over an episode row for 3 seconds displays comprehensive episode metadata, show notes, and links in a dedicated popup dialog (across both GTK and Textual interfaces) without network delays.
@@ -219,7 +219,7 @@ snap connections twittui
 
 #### 6. Snap Configuration File (.env) & Persistence
 
-In strict Snap confinement, user settings, API credentials, and download preferences are saved inside the application's isolated writable user data directory:
+In strict Snap confinement, user settings and download preferences are saved inside the application's isolated writable user data directory:
 ```text
 ~/snap/twittui/current/.env
 ```
@@ -293,9 +293,9 @@ TwitTUI reads configuration from `.env` on launch; values in that file override 
 Create a `.env` file in the project root directory:
 
 ```ini
-# TWiT.tv API Credentials (Optional - app falls back to public RSS feeds if omitted)
-TWITAPI_APPLICATIONID=your_3scale_app_id
-TWITAPI_APPLICATIONKEYS=your_3scale_app_key
+# TWiT API v1.0 is read-only and requires no API credentials.
+# Optional local request pacing override (default: 5 requests per minute)
+twitapiratelimit=5
 
 # Club TWiT Memberful Configuration
 # Paste either your full RSS URL or just your unique authorization key
@@ -324,7 +324,7 @@ TWITPHONETICSEARCH=1
 
 ```
 +---------------------------------------------------------------------------------+
-| Show: [ This Week in Tech                  v ] [ Fetch ] [ Next ]               |
+| Show: [ This Week in Tech                  v ] [ Fetch ] [ Next ] [ All ]       |
 | Search: [ OpenAI                                ] [ Search ] [ Clear ]          |
 | Sort by: [X Date]  [  Episode Number]  [  Episode Title] [v Desc]               |
 | +-----------------------------------------------------------------------------+ |
@@ -335,8 +335,7 @@ TWITPHONETICSEARCH=1
 | +-----------------------------------------------------------------------------+ |
 | [ Download ]  [ Stream ]  [ Cancel ]  [ Close ]                                 |
 |                                                                                 |
-| API Application ID:   [ 3edec74c                 ]                              |
-| API Application Key:  [ *********************** ] [ Test API ]                |
+| TWiT API: Public read-only access (no login required)                            |
 | TWIT Club URL: https://twit.memberfulcontent.com/rss/9041?auth= [ *** ] [ Show ]|
 | Download Destination: [/home/user/Podcasts       ] [ Browse ] [ Open ] [X Show Folders] |
 | Block Size:           [8192                      ]                              |
@@ -348,10 +347,11 @@ TWITPHONETICSEARCH=1
 - Click the **Show** dropdown menu to select a show. Shows display fixed-width metadata tags indicating status and air dates (e.g., `[Active 2005-08-18 - 2025-03-04] Security Now` or `[Ended  2009-07-08 - 2012-04-18] Abby's Road`).
 - The episode list refreshes automatically upon selection.
 - Click **Fetch** to refresh the show catalog and episodes. The catalog queries all shows in a single request (`page=1&range=1000`) and falls back to built-in shows if the API is unavailable.
-- Show start dates are parsed from API `created` timestamps, while show end dates are scraped from public web archives asynchronously to conserve API quota under strict rate limits.
+- Show start dates are parsed from API `created` timestamps, while show end dates are scraped from public web archives asynchronously to reduce API traffic.
 - The wait modal dialog remains displayed during catalog refresh until both show metadata dates and the initial episode list have completed loading, ensuring smooth navigation without list resets.
 - **Next** fetches another page when additional episodes exist beyond the currently loaded catalog.
-- The API status message reports loading and credential status; requests may display a wait dialog while the API rate limiter is active (5 calls per minute).
+- **All** clears any active search, displays the first page promptly, then adds each older page as it loads; the API status shows the loaded count and reports if the archive is incomplete.
+- Large archives can take several minutes because the app’s local API rate limit is 5 calls per minute; the episode list remains usable and updates as pages arrive.
 - **Episode Metadata Inspection**: Hovering over any episode row for 3 seconds displays a popup with complete metadata, show notes, and links for that episode.
 
 #### Searching Episodes & Tiered Matching Engine
@@ -404,7 +404,7 @@ TWITPHONETICSEARCH=1
 - Paste your unique Memberful key into the **TWIT Club URL** box.
 - When configured, TwitTUI can check Club TWiT feeds for available subscriber episodes.
 - Click **Show** next to the URL to view the feed in your browser. TwitTUI attempts to fetch and format it with `feed-style.css`; if fetching fails, it opens the direct feed URL instead.
-- Use **Test API** to test the entered API credentials asynchronously and display the result.
+- Use **Test API** to check public API connectivity asynchronously; no TWiT API credentials are required.
 
 ---
 
@@ -660,12 +660,12 @@ The desktop launcher file registers TwitTUI in system application menus:
 
 #### Application Menu & TUI Commands
 - **Application Menu (`toga.Group.APP`) & TUI Access**:
-  - **Preferences**: Opens the Preferences window containing the API credentials, Club TWiT URL, download destination (with an interactive TUI directory picker via `Browse`), block size, rate limit, streamer, search options, and cache management. In `--tui` mode, Preferences can be opened via the main-window **Preferences** button, **`F2`** (or **`Ctrl+O`**), or Textual's **`Ctrl+P`** Command Palette, and dismissed with **`Escape`**, **`Close`**, or **`✕`**.
+  - **Preferences**: Opens the Preferences window containing the Club TWiT URL, download destination (with an interactive TUI directory picker via `Browse`), block size, local API request pacing, streamer, search options, and cache management. TWiT API credentials are not required. In `--tui` mode, Preferences can be opened via the main-window **Preferences** button, **`F2`** (or **`Ctrl+O`**), or Textual's **`Ctrl+P`** Command Palette, and dismissed with **`Escape`**, **`Close`**, or **`✕`**.
 - **Help Menu (`toga.Group.HELP`)**:
   - **Visit Homepage**: Opens the official TwitTUI GitHub repository (`https://github.com/mainmeister/twittui.git`) in the default system web browser.
   - **View README Documentation**: Opens the integrated documentation viewer via the **Hybrid Resilient Pattern**. Converts Markdown to fully sanitized HTML (stripping malicious tags, event handlers, and dangerous URI schemes) and displays it in an in-app `toga.WebView` window with automatic fallback to the system default web browser. Features smooth Table of Contents anchor navigation and a persistent floating "↑ Table of Contents" button.
-  - **View API Specification (twittv.apib)**: Opens the complete API Blueprint specification for the TWiT.tv REST API v1.0 formatted and rendered identically to the README documentation viewer with HTML sanitization, anchor navigation, and hybrid viewer fallback.
-  - **Get TWiT API Key**: Opens the official TWiT API documentation and developer portal (`https://apidocs.twit.tv/`) in the default system web browser to register applications and obtain API Application IDs and Keys.
+  - **View API Specification (`openapi.json`)**: Opens the latest bundled TWiT OpenAPI document in the integrated viewer, with operation summaries and parameters.
+  - **Open TWiT API Reference**: Opens the official documentation at `https://apidocs.twit.tv/` in the default system web browser.
 
 #### Widget Hierarchy
 ```
@@ -811,12 +811,12 @@ class MatchContext:
 ### Data Ingestion, Persistent SQLite Caching & Fallbacks
 
 There is no single fallback cascade for every operation:
-- **Show catalog**: Fetches the show catalog in a single API query (`GET /shows?page=1&range=1000`) when credentials are available, falling back to 26 built-in default shows if unavailable or offline. Show start dates (`created`) and active statuses (`active`) are parsed directly from the API response, while show end dates are discovered asynchronously via public web archive scraping (`/episodes?filter[shows]={show_id}`) to conserve API quotas under strict rate limits (5 calls/min).
-- **Episodes and search**: Fetches show episodes iteratively in blocks of 50 (`GET /episodes?filter[shows]={show_id}&page={page}&range=50`) until the complete show catalog is loaded, throttled to a strict 5 calls per rolling minute. Public show RSS and configured Club RSS feeds provide resilient fallbacks. A fully loaded catalog can be searched locally; incomplete or unavailable sources need not produce complete results.
+- **Show catalog**: Fetches the public show catalog in a single API query (`GET /shows?page=1&range=1000`), with no credentials, falling back to 26 built-in default shows if unavailable or offline. Show start dates (`created`) and active statuses (`active`) come from the API response; show end dates are scraped asynchronously from public web archives.
+- **Episodes and search**: Normal show selection requests only the first 50-episode page; **Next** loads another page, while explicit **All** progressively loads the archive and persists page progress. API search follows at most five validated pages of 100 results and caches only complete searches. Requests use the local safety default of 5 starts per rolling minute; public show RSS and configured Club RSS feeds provide fallbacks.
 - **Media resolution**: Examines available episode formats and links, RSS enclosures, webpage media or YouTube links, and potentially API episode details. The path depends on the data and requested format rather than a universal tier order.
 - **UI Initialization & Rate Limit Synchronization**: During catalog refreshes, the rate limit wait modal dialog is held open until both show date resolution and the selected show's initial episode list have finished loading, preventing UI jumping or focus loss while background operations complete.
 
-API requests share a process-wide limiter: at least one second between request starts and at most five starts per rolling minute. An HTTP 500 response containing `usage limits are exceeded` triggers one retry after 60 seconds.
+API requests share a process-wide limiter: at least one second between request starts and at most five starts per rolling minute by default. A 429 response may trigger one retry when its finite `Retry-After` delay is no longer than 30 seconds; longer or malformed delays return the response and set a bounded shared cooldown.
 
 #### Persistent SQLite Caching & In-Memory Storage
 To eliminate redundant HTTP traffic, minimize latency, and enable offline browsing:
@@ -952,20 +952,20 @@ The `determine_download_filename(target, media_url)` method sanitizes filenames 
 
 ---
 
-### REST API Blueprint Integration (`twittv.apib`)
+### Public REST API Integration (`openapi.json`)
 
-`twittv.apib` defines the complete API Blueprint specification for the TWiT.tv REST API v1.0 hosted via 3Scale.
+TwitTUI uses the read-only public API at `https://api.twit.tv/api/v1.0/`. It requires no account, API key, or authentication headers. The current OpenAPI specification is bundled at `openapi.json` and `twittui/resources/openapi.json`, rendered in the Help menu, and published at `https://apidocs.twit.tv/openapi.json`.
 
 #### Key Endpoints Used by TwitTUI:
 - `GET /shows?page=1&range=1000`: Fetches active and legacy show lists, identifiers, start dates (`created`), and active status (`active`) in a single query.
-- `GET /search/{keywords}`: Executes scoped full-text queries for in-show episode discovery across TWiT indexed archives.
-- `GET /episodes?filter[shows]={show_id}&page={page}&range=50`: Retrieves episodes in sequential blocks of 50 per page until all episodes have been fetched.
+- `GET /search/{keywords}`: Executes indexed full-text queries for episode discovery; the client follows at most five validated pages of 100 results.
+- `GET /episodes?filter[shows]={show_id}&page={page}&range=50`: Retrieves one page of 50 episodes; the UI selects more pages through **Next** or progressive **All** loading.
 - `GET /episodes/{episode_id}`: Fetches detailed episode records including nested `video_hd`, `video_large`, and audio download nodes.
 
-#### Authentication Headers:
-- `Accept`: `application/json`
-- `app-id`: Configured via `TWITAPI_APPLICATIONID`
-- `app-key`: Configured via `TWITAPI_APPLICATIONKEYS`
+#### Request pacing
+- TWiT's published OpenAPI specification does not state a per-minute request maximum.
+- TwitTUI uses a conservative local default of 5 request starts per rolling minute; this is not a claim about TWiT's server limit.
+- HTTP `429` responses honor `Retry-After` and are retried once.
 
 ---
 
@@ -973,8 +973,7 @@ The `determine_download_filename(target, media_url)` method sanitizes filenames 
 
 | Variable Key | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `TWITAPI_APPLICATIONID` | String | *None* | 3Scale Application Identifier for TWiT.tv REST API access. |
-| `TWITAPI_APPLICATIONKEYS` | String | *None* | 3Scale Application Secret Key for TWiT.tv REST API access. |
+| `twitapiratelimit` / `TWIT_API_RATE_LIMIT` | Integer | `5` | Local maximum number of API request starts per rolling minute; not a published TWiT quota. |
 | `twitcluburl` / `TWITCLUBURL` / `TWIT_CLUB_URL` | String | `""` | Full Memberful RSS feed URL or unique authorization key token. |
 | `twitclubdestination` / `TWITCLUBDESTINATION` / `TWIT_CLUB_DESTINATION` | String | See below | Filesystem directory path for storing downloaded podcast files. |
 | `twitclubblocksize` / `TWITCLUBBLOCKSIZE` | Integer | `8192` (8 KB) | Buffer chunk size in bytes for network download streaming. |
@@ -993,7 +992,7 @@ Without a configured destination, the application prefers a writable `~/Download
 TwitTUI maintains a comprehensive automated unit test suite covering end-to-end functionality, GUI backend abstractions, packaging pipelines, security sanitization, search algorithms, and network operations:
 
 - **Test Suite Structure**:
-  - `test_api_rate_limiter.py`: Tests for 5 requests/minute sliding window rate limiting and automatic retry on API limit responses.
+  - `test_api_rate_limiter.py`: Tests for the local 5 requests/minute sliding-window limit and retries for `429 Retry-After` and legacy limit responses.
   - `test_backend_factory.py`: Tests for backend detection, CLI flag routing (`--gtk`, `--textual`), and environment variable configuration.
   - `test_caching.py`: Tests for persistent SQLite database caching (`twittui_cache.db`), schema creation, cache TTL expiration, and cache hits/misses.
   - `test_episode_activation.py`: Tests for table row selection, double-click streaming activation, keyboard shortcuts, and table focus interactions.
@@ -1040,9 +1039,9 @@ TwitTUI maintains a comprehensive automated unit test suite covering end-to-end 
   3. **Ubuntu/Debian**: Ensure development headers are installed: `sudo apt update && sudo apt install -y python3-dev libpython3-dev`.
   4. **Target Alternative Python**: Pass `--python-executable` pointing to an interpreter with shared libraries: `python main.py --install --python-executable /usr/bin/python3`.
 
-### Missing API Credentials Fallback
-- **Symptom**: Console logs `API credentials not found in .env file, using default shows`.
-- **Impact**: TwitTUI loads its built-in show list and can try public RSS and configured Club RSS feeds. Episode and media availability depends on those sources; offline operation does not provide an episode catalog.
+### Public API Unavailable Fallback
+- **Symptom**: TWiT API requests fail because the service is offline, unreachable, or throttling requests.
+- **Impact**: No credentials are required; TwitTUI loads its built-in show list when the API is unavailable. Episode and media availability then depends on public RSS and configured Club RSS feeds.
 
 ### VLC / Streamer Path Resolution
 - **Symptom**: Pressing **Stream** produces no visible media window.

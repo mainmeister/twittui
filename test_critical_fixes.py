@@ -31,9 +31,9 @@ class TestCriticalFixes(unittest.TestCase):
         patch_toga_textual()
 
     # ------------------------------------------------------------------
-    # Bug 1: Hashed SQLite shows cache key, 0o600 permissions, migration
+    # Bug 1: Public API shows cache key, 0o600 permissions, migration
     # ------------------------------------------------------------------
-    def test_1_shows_cache_hashes_credentials_enforces_0600_and_migrates_legacy(self) -> None:
+    def test_1_shows_cache_uses_public_identity_enforces_0600_and_migrates_legacy(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             db_path = os.path.join(tmp_dir, "cache.db")
             secret_id = "my_app_id"
@@ -56,14 +56,15 @@ class TestCriticalFixes(unittest.TestCase):
             mode = stat.S_IMODE(os.stat(db_path).st_mode)
             self.assertEqual(mode, 0o600)
 
-            # SQLite must NOT store plaintext app_key or app_id:app_key
+            # The public API cache key is stable and must not incorporate legacy credentials.
             with sqlite3.connect(db_path) as conn:
                 rows = conn.execute(
                     "SELECT cache_key FROM twittui_cache WHERE category = 'shows'"
                 ).fetchall()
             self.assertEqual(len(rows), 1)
             stored_key = rows[0][0]
-            self.assertEqual(stored_key, _shows_cache_key_hash(secret_id, secret_key))
+            self.assertEqual(stored_key, _shows_cache_key_hash("public-api", "no-auth"))
+            self.assertNotIn(secret_id, stored_key)
             self.assertNotIn(secret_key, stored_key)
             self.assertNotIn(":", stored_key)
 
@@ -381,7 +382,7 @@ class TestCriticalFixes(unittest.TestCase):
         load_hits = []
         wv._impl.set_on_webview_load(load_hits.append)
         wv.on_webview_load = lambda widget: load_hits.append(widget)
-        wv.url = "https://twit.tv/api/v1.0/episodes?filter[shows]=1636"
+        wv.url = "https://api.twit.tv/api/v1.0/episodes?filter[shows]=1636"
         self.assertIn("filter[shows]=1636", str(wv._impl.native_static.render()))
         self.assertGreaterEqual(len(load_hits), 1)
 

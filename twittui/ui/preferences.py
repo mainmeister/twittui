@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import threading
 
 import toga
 from toga.style import Pack
@@ -26,49 +25,6 @@ class PreferencesMixin:
         """Build the settings controls shown in the Preferences window."""
         settings_box = toga.Box(style=Pack(direction=COLUMN, margin=5))
 
-        # TWIT API Application ID setting
-        app_id_box = toga.Box(style=Pack(direction=ROW, margin=5))
-        app_id_label = toga.Label(
-            'API Application ID:',
-            style=Pack(margin=(0, 5)),
-            tooltip='TWiT API 3Scale Application ID'
-        )
-        self.app_id_label = app_id_label
-        initial_app_id = os.getenv('TWITAPI_APPLICATIONID') or os.getenv('twitapi_applicationid') or ''
-        self.app_id_input = toga.TextInput(
-            value=initial_app_id,
-            on_change=self.on_app_id_change,
-            style=Pack(flex=1),
-            tooltip='Enter your TWiT API Application ID from 3Scale developer portal'
-        )
-        app_id_box.add(app_id_label)
-        app_id_box.add(self.app_id_input)
-
-        # TWIT API Application Key setting
-        app_key_box = toga.Box(style=Pack(direction=ROW, margin=5))
-        app_key_label = toga.Label(
-            'API Application Key:',
-            style=Pack(margin=(0, 5)),
-            tooltip='TWiT API 3Scale Application Key'
-        )
-        self.app_key_label = app_key_label
-        initial_app_key = os.getenv('TWITAPI_APPLICATIONKEYS') or os.getenv('twitapi_applicationkeys') or ''
-        self.app_key_input = toga.PasswordInput(
-            value=initial_app_key,
-            on_change=self.on_app_key_change,
-            style=Pack(flex=1),
-            tooltip='Enter your TWiT API Application Key (token) from 3Scale developer portal'
-        )
-        test_api_button = toga.Button(
-            'Test API',
-            on_press=self.on_test_api_press,
-            style=Pack(margin=5),
-            tooltip='Test TWiT API credentials and verify connection to TWiT API'
-        )
-        self.test_api_button = test_api_button
-        app_key_box.add(app_key_label)
-        app_key_box.add(self.app_key_input)
-        app_key_box.add(test_api_button)
 
         # TWIT Club URL setting (preserve custom Memberful feed IDs if configured)
         url_box = toga.Box(style=Pack(direction=ROW, margin=5))
@@ -177,7 +133,7 @@ class PreferencesMixin:
         rate_limit_label = toga.Label(
             'Rate Limit:',
             style=Pack(margin=(0, 5)),
-            tooltip='Maximum TWiT API calls per minute before throttling'
+            tooltip='Local request pacing setting; TWiT does not publish a per-minute quota'
         )
         self.rate_limit_label = rate_limit_label
         initial_rate_limit = os.getenv('twitapiratelimit') or os.getenv('TWITAPIRATELIMIT') or os.getenv('twitclubratelimit') or os.getenv('TWITCLUBRATELIMIT') or os.getenv('TWIT_API_RATE_LIMIT') or '5'
@@ -185,7 +141,7 @@ class PreferencesMixin:
             value=str(initial_rate_limit),
             on_change=self.on_rate_limit_change,
             style=Pack(flex=1),
-            tooltip='Maximum TWiT API calls allowed per minute (default: 5)'
+            tooltip='Maximum API requests this app starts per minute (default: 5)'
         )
         block_box.add(block_label)
         block_box.add(self.block_input)
@@ -239,8 +195,6 @@ class PreferencesMixin:
         search_prefs_box.add(self.phonetic_search_checkbox)
 
         # Add all sections to settings box
-        settings_box.add(app_id_box)
-        settings_box.add(app_key_box)
         settings_box.add(url_box)
         settings_box.add(dest_box)
         settings_box.add(block_box)
@@ -452,19 +406,6 @@ class PreferencesMixin:
         except Exception:
             _logger.debug("Ignored exception in %s", 'TwitTUIForm.on_rate_limit_change', exc_info=True)
 
-    def on_app_id_change(self, widget=None) -> None:
-        """Handle TWiT API App ID change, update environment, and persist to .env."""
-        val = self.app_id_input.value if hasattr(self, 'app_id_input') and self.app_id_input else ''
-        val_str = (val or '').strip()
-        os.environ['TWITAPI_APPLICATIONID'] = val_str
-        self._schedule_env_save('TWITAPI_APPLICATIONID', val_str)
-
-    def on_app_key_change(self, widget=None) -> None:
-        """Handle TWiT API App Key change, update environment, and persist to .env."""
-        val = self.app_key_input.value if hasattr(self, 'app_key_input') and self.app_key_input else ''
-        val_str = (val or '').strip()
-        os.environ['TWITAPI_APPLICATIONKEYS'] = val_str
-        self._schedule_env_save('TWITAPI_APPLICATIONKEYS', val_str)
 
     def on_url_change(self, widget=None) -> None:
         """Handle TWiT Club URL change, preserving custom feed IDs, updating env, and persisting to .env."""
@@ -506,20 +447,3 @@ class PreferencesMixin:
                 self.dest_input.value = str(selected_folder)
         except Exception as e:
             _logger.warning(f"Error selecting folder: {e}")
-
-    def show_api_test_dialog(self, success: bool, message: str) -> None:
-        """Display a modal dialog indicating whether the TWiT API credentials test passed or failed."""
-        title = "TWiT API Test: Passed" if success else "TWiT API Test: Failed"
-        kind = "info" if success else "error"
-        self._show_dialog_threadsafe(kind, title, message)
-
-    def on_test_api_press(self, widget=None) -> None:
-        """Handler for Test API button press."""
-        app_id = self.get_api_app_id()
-        app_key = self.get_api_app_key()
-
-        def _worker():
-            success, msg = self.test_api_credentials(app_id, app_key)
-            self.show_api_test_dialog(success, msg)
-
-        threading.Thread(target=_worker, daemon=True).start()

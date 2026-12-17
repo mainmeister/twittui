@@ -6,7 +6,7 @@
         "license": {
             "name": "Proprietary — TWiT.tv"
         },
-        "description": "This is the API documentation for **TWiT.tv**.\n\nThese endpoints are read-only (HTTP `GET`) and publish TWiT.tv content to the\nwebsite and to other API consumers such as apps.\n\n## Access\n\nThese endpoints are open and require no authentication. Send a plain `GET`\nrequest:\n\n```\ncurl \"https://api.twit.tv/api/v1.0/shows\"\n```\n\n## API conventions\n\n### HAL + JSON\nThe API returns HAL+JSON with `_embedded` resources to reduce roundtrips,\n`_links` for HATEOAS, and properly formatted JSON attributes for semantics.\n\n### API versions\nVersion and content type are selected through the URL path, e.g.\n`/api/v1.0/{resource}`. The current version is 1.0.\n\n### Filtering\n+ Most resources can be filtered by their attributes (though not every\n  attribute) in the form `filter[attributeName]=value`.\n+ Dates are returned in Zulu (UTC) time.\n+ Most dates can be filtered using unix timestamp format.\n\n### Sorting\nUse the `sort` parameter with the property you wish to sort by. Sorting is\nascending by default; prefix the property with `-` for descending order.\n+ `?sort=created` sorts by the `created` property in ascending order.\n+ `?sort=-created` sorts by the `created` property in descending order.\n\n### Item endpoints: loadByFieldName\nOn single-item endpoints you can replace the usual numeric `{id}` with an\nalternative value if you also pass `loadByFieldName={fieldName}`, e.g.\n`.../shows/tech-news-weekly?loadByFieldName=label`. This does not work for every\nfield."
+        "description": "This is the API documentation for **TWiT.tv**.\n\nThese endpoints are read-only (HTTP `GET`) and publish TWiT.tv content to the\nwebsite and to other API consumers such as apps.\n\n## Access\n\nThese endpoints are open and require no authentication. Send a plain `GET`\nrequest:\n\n```\ncurl \"https://api.twit.tv/api/v1.0/shows\"\n```\n\n## API conventions\n\n### HAL + JSON\nThe API returns HAL+JSON with `_embedded` resources to reduce roundtrips,\n`_links` for HATEOAS, and properly formatted JSON attributes for semantics.\n\n### API versions\nVersion and content type are selected through the URL path, e.g.\n`/api/v1.0/{resource}`. The current version is 1.0.\n\n### Filtering\n+ Most resources can be filtered by their attributes (though not every\n  attribute) in the form `filter[attributeName]=value`.\n+ Dates are returned in Zulu (UTC) time.\n+ Most dates can be filtered using unix timestamp format.\n\n### Sorting\nUse the `sort` parameter with the property you wish to sort by. Sorting is\nascending by default; prefix the property with `-` for descending order.\n+ `?sort=created` sorts by the `created` property in ascending order.\n+ `?sort=-created` sorts by the `created` property in descending order."
     },
     "servers": [
         {
@@ -102,6 +102,10 @@
         {
             "name": "Types",
             "description": "Endpoints are read-only."
+        },
+        {
+            "name": "Search",
+            "description": "Solr-backed search."
         }
     ],
     "paths": {
@@ -2804,6 +2808,65 @@
                     }
                 }
             }
+        },
+        "/api/v1.0/search/{keywords}": {
+            "get": {
+                "tags": [
+                    "Search"
+                ],
+                "summary": "Full-text search (Solr)",
+                "description": "Solr-backed search rendered to JSON by the twit_api.search service. Not a REST resource plugin.",
+                "operationId": "search",
+                "security": [],
+                "parameters": [
+                    {
+                        "name": "keywords",
+                        "in": "path",
+                        "schema": {
+                            "type": "string"
+                        },
+                        "required": true
+                    },
+                    {
+                        "name": "page",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "name": "range",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer",
+                            "default": 25
+                        }
+                    },
+                    {
+                        "name": "filter[tid]",
+                        "in": "query",
+                        "schema": {
+                            "type": "string"
+                        },
+                        "description": "Restrict by taxonomy term id."
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Search results.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SearchResults"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/Forbidden"
+                    }
+                }
+            }
         }
     },
     "components": {
@@ -3351,7 +3414,6 @@
                     },
                     "video_hd": {
                         "type": "object",
-                        "nullable": true,
                         "properties": {
                             "mediaUrl": {
                                 "type": "string"
@@ -3392,7 +3454,6 @@
                     },
                     "video_audio": {
                         "type": "object",
-                        "nullable": true,
                         "properties": {
                             "mediaUrl": {
                                 "type": "string"
@@ -3425,7 +3486,6 @@
                     },
                     "video_youtube": {
                         "type": "object",
-                        "nullable": true,
                         "properties": {
                             "mediaUrl": {
                                 "type": "string"
@@ -3592,12 +3652,10 @@
                                                     "type": "string"
                                                 },
                                                 "bio": {
-                                                    "type": "string",
-                                                    "nullable": true
+                                                    "type": "string"
                                                 },
                                                 "bioSummary": {
-                                                    "type": "string",
-                                                    "nullable": true
+                                                    "type": "string"
                                                 },
                                                 "picture": {
                                                     "type": "object",
@@ -3667,8 +3725,7 @@
                                                         "created": {
                                                             "type": "string"
                                                         }
-                                                    },
-                                                    "nullable": true
+                                                    }
                                                 },
                                                 "relatedLinks": {
                                                     "type": "array",
@@ -3713,12 +3770,10 @@
                                                     "type": "string"
                                                 },
                                                 "metatag_description": {
-                                                    "type": "string",
-                                                    "nullable": true
+                                                    "type": "string"
                                                 },
                                                 "metatag_image": {
-                                                    "type": "string",
-                                                    "nullable": true
+                                                    "type": "string"
                                                 },
                                                 "_links": {
                                                     "type": "object",
@@ -3787,15 +3842,13 @@
                                             "type": "string"
                                         },
                                         "descriptionExtended": {
-                                            "type": "string",
-                                            "nullable": true
+                                            "type": "string"
                                         },
                                         "showNotes": {
                                             "type": "string"
                                         },
                                         "showDate": {
-                                            "type": "string",
-                                            "nullable": true
+                                            "type": "string"
                                         },
                                         "showContactInfo": {
                                             "type": "string"
@@ -4004,8 +4057,257 @@
                                             "type": "boolean"
                                         },
                                         "credits": {
-                                            "type": "string",
-                                            "nullable": true
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "id": {
+                                                        "type": "string"
+                                                    },
+                                                    "label": {
+                                                        "type": "string"
+                                                    },
+                                                    "self": {
+                                                        "type": "string"
+                                                    },
+                                                    "cleanPath": {
+                                                        "type": "string"
+                                                    },
+                                                    "ttl": {
+                                                        "type": "integer"
+                                                    },
+                                                    "roles": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                            "id": {
+                                                                "type": "string"
+                                                            },
+                                                            "label": {
+                                                                "type": "string"
+                                                            },
+                                                            "self": {
+                                                                "type": "string"
+                                                            },
+                                                            "ttl": {
+                                                                "type": "integer"
+                                                            },
+                                                            "weight": {
+                                                                "type": "string"
+                                                            },
+                                                            "vid": {
+                                                                "type": "integer"
+                                                            },
+                                                            "type": {
+                                                                "type": "string"
+                                                            },
+                                                            "vocabularyName": {
+                                                                "type": "string"
+                                                            },
+                                                            "termPath": {
+                                                                "type": "string"
+                                                            },
+                                                            "_links": {
+                                                                "type": "object",
+                                                                "properties": {
+                                                                    "self": {
+                                                                        "type": "object",
+                                                                        "properties": {
+                                                                            "title": {
+                                                                                "type": "string"
+                                                                            },
+                                                                            "href": {
+                                                                                "type": "string"
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    },
+                                                    "people": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                            "id": {
+                                                                "type": "string"
+                                                            },
+                                                            "label": {
+                                                                "type": "string"
+                                                            },
+                                                            "self": {
+                                                                "type": "string"
+                                                            },
+                                                            "cleanPath": {
+                                                                "type": "string"
+                                                            },
+                                                            "ttl": {
+                                                                "type": "integer"
+                                                            },
+                                                            "positionTitle": {
+                                                                "type": "string"
+                                                            },
+                                                            "bio": {
+                                                                "type": "string"
+                                                            },
+                                                            "bioSummary": {
+                                                                "type": "string"
+                                                            },
+                                                            "picture": {
+                                                                "type": "object",
+                                                                "properties": {
+                                                                    "fid": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "url": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "fileName": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "mimeType": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "derivatives": {
+                                                                        "type": "object",
+                                                                        "properties": {
+                                                                            "thumbnail": {
+                                                                                "type": "string"
+                                                                            },
+                                                                            "twit_album_art_70x70": {
+                                                                                "type": "string"
+                                                                            },
+                                                                            "twit_album_art_144x144": {
+                                                                                "type": "string"
+                                                                            },
+                                                                            "twit_album_art_240x240": {
+                                                                                "type": "string"
+                                                                            },
+                                                                            "twit_album_art_300x300": {
+                                                                                "type": "string"
+                                                                            },
+                                                                            "twit_album_art_600x600": {
+                                                                                "type": "string"
+                                                                            },
+                                                                            "twit_album_art_1400x1400": {
+                                                                                "type": "string"
+                                                                            },
+                                                                            "twit_album_art_2048x2048": {
+                                                                                "type": "string"
+                                                                            }
+                                                                        }
+                                                                    },
+                                                                    "fileSize": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "width": {
+                                                                        "type": "integer"
+                                                                    },
+                                                                    "height": {
+                                                                        "type": "integer"
+                                                                    },
+                                                                    "alt": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "title": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "status": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "changed": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "created": {
+                                                                        "type": "string"
+                                                                    }
+                                                                }
+                                                            },
+                                                            "relatedLinks": {
+                                                                "type": "array",
+                                                                "items": {
+                                                                    "type": "object",
+                                                                    "properties": {
+                                                                        "url": {
+                                                                            "type": "string"
+                                                                        },
+                                                                        "title": {
+                                                                            "type": "string"
+                                                                        },
+                                                                        "attributes": {
+                                                                            "type": "array",
+                                                                            "items": []
+                                                                        },
+                                                                        "original_title": {
+                                                                            "type": "string"
+                                                                        },
+                                                                        "original_url": {
+                                                                            "type": "string"
+                                                                        }
+                                                                    }
+                                                                }
+                                                            },
+                                                            "published": {
+                                                                "type": "string"
+                                                            },
+                                                            "created": {
+                                                                "type": "string"
+                                                            },
+                                                            "changed": {
+                                                                "type": "string"
+                                                            },
+                                                            "sticky": {
+                                                                "type": "string"
+                                                            },
+                                                            "staff": {
+                                                                "type": "boolean"
+                                                            },
+                                                            "metatag_title": {
+                                                                "type": "string"
+                                                            },
+                                                            "metatag_description": {
+                                                                "type": "string"
+                                                            },
+                                                            "metatag_image": {
+                                                                "type": "string"
+                                                            },
+                                                            "_links": {
+                                                                "type": "object",
+                                                                "properties": {
+                                                                    "self": {
+                                                                        "type": "object",
+                                                                        "properties": {
+                                                                            "title": {
+                                                                                "type": "string"
+                                                                            },
+                                                                            "href": {
+                                                                                "type": "string"
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    },
+                                                    "created": {
+                                                        "type": "string"
+                                                    },
+                                                    "_links": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                            "self": {
+                                                                "type": "object",
+                                                                "properties": {
+                                                                    "title": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "href": {
+                                                                        "type": "string"
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         },
                                         "topics": {
                                             "type": "array",
@@ -4059,8 +4361,55 @@
                                             }
                                         },
                                         "categories": {
-                                            "type": "string",
-                                            "nullable": true
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "id": {
+                                                        "type": "string"
+                                                    },
+                                                    "label": {
+                                                        "type": "string"
+                                                    },
+                                                    "self": {
+                                                        "type": "string"
+                                                    },
+                                                    "ttl": {
+                                                        "type": "integer"
+                                                    },
+                                                    "weight": {
+                                                        "type": "string"
+                                                    },
+                                                    "vid": {
+                                                        "type": "integer"
+                                                    },
+                                                    "type": {
+                                                        "type": "string"
+                                                    },
+                                                    "vocabularyName": {
+                                                        "type": "string"
+                                                    },
+                                                    "termPath": {
+                                                        "type": "string"
+                                                    },
+                                                    "_links": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                            "self": {
+                                                                "type": "object",
+                                                                "properties": {
+                                                                    "title": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "href": {
+                                                                        "type": "string"
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         },
                                         "heroImage": {
                                             "type": "object",
@@ -4237,12 +4586,268 @@
                                 }
                             },
                             "offers": {
-                                "type": "string",
-                                "nullable": true
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "id": {
+                                            "type": "string"
+                                        },
+                                        "label": {
+                                            "type": "string"
+                                        },
+                                        "self": {
+                                            "type": "string"
+                                        },
+                                        "cleanPath": {
+                                            "type": "string"
+                                        },
+                                        "ttl": {
+                                            "type": "integer"
+                                        },
+                                        "body": {
+                                            "type": "string",
+                                            "nullable": true
+                                        },
+                                        "offerLink": {
+                                            "type": "object",
+                                            "properties": {
+                                                "url": {
+                                                    "type": "string"
+                                                },
+                                                "title": {
+                                                    "type": "string"
+                                                },
+                                                "attributes": {
+                                                    "type": "array",
+                                                    "items": []
+                                                },
+                                                "original_title": {
+                                                    "type": "string"
+                                                },
+                                                "original_url": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        },
+                                        "offerSponsor": {
+                                            "type": "object",
+                                            "properties": {
+                                                "id": {
+                                                    "type": "string"
+                                                },
+                                                "label": {
+                                                    "type": "string"
+                                                },
+                                                "self": {
+                                                    "type": "string"
+                                                },
+                                                "cleanPath": {
+                                                    "type": "string"
+                                                },
+                                                "ttl": {
+                                                    "type": "integer"
+                                                },
+                                                "body": {
+                                                    "type": "string",
+                                                    "nullable": true
+                                                },
+                                                "sponsorLogo": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "fid": {
+                                                            "type": "string"
+                                                        },
+                                                        "url": {
+                                                            "type": "string"
+                                                        },
+                                                        "fileName": {
+                                                            "type": "string"
+                                                        },
+                                                        "mimeType": {
+                                                            "type": "string"
+                                                        },
+                                                        "derivatives": {
+                                                            "type": "object",
+                                                            "properties": {
+                                                                "thumbnail": {
+                                                                    "type": "string"
+                                                                },
+                                                                "twit_slideshow_1600x400": {
+                                                                    "type": "string"
+                                                                },
+                                                                "twit_slideshow_1200x300": {
+                                                                    "type": "string"
+                                                                },
+                                                                "twit_slideshow_800x200": {
+                                                                    "type": "string"
+                                                                },
+                                                                "twit_slideshow_600x450": {
+                                                                    "type": "string"
+                                                                },
+                                                                "twit_slideshow_400x300": {
+                                                                    "type": "string"
+                                                                },
+                                                                "twit_thumb_720x405": {
+                                                                    "type": "string"
+                                                                }
+                                                            }
+                                                        },
+                                                        "fileSize": {
+                                                            "type": "string"
+                                                        },
+                                                        "width": {
+                                                            "type": "integer"
+                                                        },
+                                                        "height": {
+                                                            "type": "integer"
+                                                        },
+                                                        "alt": {
+                                                            "type": "string"
+                                                        },
+                                                        "title": {
+                                                            "type": "string"
+                                                        },
+                                                        "status": {
+                                                            "type": "string"
+                                                        },
+                                                        "changed": {
+                                                            "type": "string"
+                                                        },
+                                                        "created": {
+                                                            "type": "string"
+                                                        }
+                                                    }
+                                                },
+                                                "sponsorWebsite": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "url": {
+                                                            "type": "string"
+                                                        },
+                                                        "title": {
+                                                            "type": "string"
+                                                        },
+                                                        "attributes": {
+                                                            "type": "array",
+                                                            "items": []
+                                                        },
+                                                        "original_title": {
+                                                            "type": "string"
+                                                        },
+                                                        "original_url": {
+                                                            "type": "string"
+                                                        }
+                                                    }
+                                                },
+                                                "published": {
+                                                    "type": "string"
+                                                },
+                                                "created": {
+                                                    "type": "string"
+                                                },
+                                                "changed": {
+                                                    "type": "string"
+                                                },
+                                                "sticky": {
+                                                    "type": "string"
+                                                },
+                                                "_links": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "self": {
+                                                            "type": "object",
+                                                            "properties": {
+                                                                "title": {
+                                                                    "type": "string"
+                                                                },
+                                                                "href": {
+                                                                    "type": "string"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        "published": {
+                                            "type": "string"
+                                        },
+                                        "created": {
+                                            "type": "string"
+                                        },
+                                        "changed": {
+                                            "type": "string"
+                                        },
+                                        "_links": {
+                                            "type": "object",
+                                            "properties": {
+                                                "self": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "title": {
+                                                            "type": "string"
+                                                        },
+                                                        "href": {
+                                                            "type": "string"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             },
                             "categories": {
-                                "type": "string",
-                                "nullable": true
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "id": {
+                                            "type": "string"
+                                        },
+                                        "label": {
+                                            "type": "string"
+                                        },
+                                        "self": {
+                                            "type": "string"
+                                        },
+                                        "ttl": {
+                                            "type": "integer"
+                                        },
+                                        "weight": {
+                                            "type": "string"
+                                        },
+                                        "vid": {
+                                            "type": "integer"
+                                        },
+                                        "type": {
+                                            "type": "string"
+                                        },
+                                        "vocabularyName": {
+                                            "type": "string"
+                                        },
+                                        "termPath": {
+                                            "type": "string"
+                                        },
+                                        "_links": {
+                                            "type": "object",
+                                            "properties": {
+                                                "self": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "title": {
+                                                            "type": "string"
+                                                        },
+                                                        "href": {
+                                                            "type": "string"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             },
                             "topics": {
                                 "type": "array",
@@ -5883,28 +6488,7 @@
                                                                 "type": "string"
                                                             },
                                                             "relatedLinks": {
-                                                                "type": "array",
-                                                                "items": {
-                                                                    "type": "object",
-                                                                    "properties": {
-                                                                        "url": {
-                                                                            "type": "string"
-                                                                        },
-                                                                        "title": {
-                                                                            "type": "string"
-                                                                        },
-                                                                        "attributes": {
-                                                                            "type": "array",
-                                                                            "items": []
-                                                                        },
-                                                                        "original_title": {
-                                                                            "type": "string"
-                                                                        },
-                                                                        "original_url": {
-                                                                            "type": "string"
-                                                                        }
-                                                                    }
-                                                                },
+                                                                "type": "string",
                                                                 "nullable": true
                                                             },
                                                             "files": {
@@ -8317,28 +8901,8 @@
                                             "type": "string"
                                         },
                                         "relatedLinks": {
-                                            "type": "array",
-                                            "items": {
-                                                "type": "object",
-                                                "properties": {
-                                                    "url": {
-                                                        "type": "string"
-                                                    },
-                                                    "title": {
-                                                        "type": "string"
-                                                    },
-                                                    "attributes": {
-                                                        "type": "array",
-                                                        "items": []
-                                                    },
-                                                    "original_title": {
-                                                        "type": "string"
-                                                    },
-                                                    "original_url": {
-                                                        "type": "string"
-                                                    }
-                                                }
-                                            }
+                                            "type": "string",
+                                            "nullable": true
                                         },
                                         "files": {
                                             "type": "string",
@@ -12298,6 +12862,27 @@
                                 }
                             }
                         }
+                    }
+                }
+            },
+            "SearchResults": {
+                "type": "object",
+                "properties": {
+                    "facets": {
+                        "type": "array",
+                        "items": {}
+                    },
+                    "search": {
+                        "type": "array",
+                        "items": {
+                            "type": "object"
+                        }
+                    },
+                    "count": {
+                        "type": "integer"
+                    },
+                    "_links": {
+                        "type": "object"
                     }
                 }
             },

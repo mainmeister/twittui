@@ -6,6 +6,7 @@ import glob
 import html
 import html.parser
 import http.server
+import json
 import os
 import pathlib
 import re
@@ -27,7 +28,7 @@ from twittui._compat import (
     _is_textual_tui_running,
     compat_attr,
 )
-from twittui.config import TWIT_API_KEY_URL, TWITTUI_HOMEPAGE_URL
+from twittui.config import TWIT_API_DOCS_URL, TWITTUI_HOMEPAGE_URL
 from twittui.logging_config import get_logger, safe_url_for_log
 from twittui.media import is_safe_http_url, safe_xml_fromstring
 from twittui.resources import (
@@ -648,6 +649,12 @@ class ViewerMixin:
                 self._show_dialog_threadsafe("error", "Documentation Not Found", err_msg, host_win=self.main_window)
             return
 
+        if filename.lower().endswith('.json'):
+            try:
+                md_text = self._openapi_to_markdown(json.loads(md_text))
+            except (TypeError, ValueError) as e:
+                _logger.warning("Invalid bundled OpenAPI document %s: %s", filename, e)
+
         styled_html = self.render_markdown_to_html(md_text, title=doc_title)
 
         # Primary Tier: In-App toga.WebView window
@@ -676,9 +683,66 @@ class ViewerMixin:
         """Display README.md using the Hybrid Resilient Pattern (WebView with Browser fallback)."""
         self.show_document_viewer("README.md", "TwitTUI Documentation")
 
+    @staticmethod
+    def _openapi_to_markdown(spec: dict) -> str:
+        """Render the bundled OpenAPI operations as readable Markdown for the help viewer."""
+        info = spec.get('info', {})
+        lines = [
+            f"# {info.get('title', 'TWiT API')} ({info.get('version', '')})",
+            f"[Open the official API reference]({TWIT_API_DOCS_URL})",
+            str(info.get('description', '')).strip(),
+            "## Endpoints",
+        ]
+        for path, path_item in spec.get('paths', {}).items():
+            if not isinstance(path_item, dict):
+                continue
+            for method, operation in path_item.items():
+                if method.lower() not in {'get', 'post', 'put', 'patch', 'delete'} or not isinstance(operation, dict):
+                    continue
+                lines.extend((f"### `{method.upper()} {path}`", str(operation.get('summary', '')).strip()))
+                description = str(operation.get('description', '')).strip()
+                if description:
+                    lines.append(description)
+                for parameter in operation.get('parameters', []):
+                    if not isinstance(parameter, dict):
+                        continue
+                    name = parameter.get('name', '')
+                    location = parameter.get('in', '')
+                    schema = parameter.get('schema', {})
+                    parameter_type = (schema.get('type') or schema.get('$ref')) if isinstance(schema, dict) else None
+                    required = ', required' if parameter.get('required') else ''
+                    detail = str(parameter.get('description', '')).strip()
+                    if name:
+                        parameter_text = f"- `{name}` ({location}{required})"
+                        if parameter_type:
+                            parameter_text += f", type `{parameter_type}`"
+                        if detail:
+                            parameter_text += f": {detail}"
+                        lines.append(parameter_text)
+                for status, response in operation.get('responses', {}).items():
+                    if not isinstance(response, dict):
+                        continue
+                    description = str(response.get('description', '')).strip()
+                    response_text = f"- `{status}`"
+                    if description:
+                        response_text += f": {description}"
+                    content = response.get('content', {})
+                    if isinstance(content, dict):
+                        for media_type, media in content.items():
+                            schema = media.get('schema', {}) if isinstance(media, dict) else {}
+                            reference = schema.get('$ref') if isinstance(schema, dict) else None
+                            if reference:
+                                response_text += f" ({media_type}: `{reference.rsplit('/', 1)[-1]}`)"
+                    lines.append(response_text)
+        return "\n\n".join(line for line in lines if line)
+
+    def show_openapi_viewer(self) -> None:
+        """Display the current bundled OpenAPI specification in the help viewer."""
+        self.show_document_viewer("openapi.json", "TWiT API Specification (OpenAPI)")
+
     def show_apib_viewer(self) -> None:
-        """Display twittv.apib using the Hybrid Resilient Pattern (WebView with Browser fallback)."""
-        self.show_document_viewer("twittv.apib", "TWiT API Specification (twittv.apib)")
+        """Compatibility alias for the updated OpenAPI specification viewer."""
+        self.show_openapi_viewer()
 
     def visit_homepage(self) -> None:
         """Open the TwitTUI project homepage URL in the default browser."""
@@ -703,25 +767,25 @@ class ViewerMixin:
         self.show_readme_viewer()
 
     def on_open_apib(self, widget=None) -> None:
-        """Handler for Help menu command to view twittv.apib API specification."""
-        self.show_apib_viewer()
-
-    def open_api_key_url(self) -> None:
-        """Open the TWiT API documentation URL in the default browser."""
-        try:
-            self._open_browser_quietly(TWIT_API_KEY_URL)
-        except Exception as e:
-            err_msg = f"Failed to open API key registration URL: {e}"
-            _logger.warning(f"Error: {err_msg}")
-            self._show_dialog_threadsafe("error", "Browser Error", err_msg)
-
-    def on_open_api_key_url(self, widget=None) -> None:
-        """Handler for Help menu command to open the TWiT API key registration / documentation URL."""
-        self.open_api_key_url()
+        """Handler for Help menu command to view the bundled OpenAPI specification."""
+        self.show_openapi_viewer()
 
     def open_api_docs_url(self) -> None:
         """Open the TWiT API documentation URL in the default browser."""
-        self.open_api_key_url()
+        try:
+            self._open_browser_quietly(TWIT_API_DOCS_URL)
+        except Exception as e:
+            err_msg = f"Failed to open API documentation URL: {e}"
+            _logger.warning(f"Error: {err_msg}")
+            self._show_dialog_threadsafe("error", "Browser Error", err_msg)
+
+    def on_open_api_docs_url(self, widget=None) -> None:
+        """Handler for Help menu command to open the TWiT API reference."""
+        self.open_api_docs_url()
+
+    def on_open_api_key_url(self, widget=None) -> None:
+        """Compatibility alias for the previous API key help command."""
+        self.open_api_docs_url()
 
     def on_open_api_docs(self, widget=None) -> None:
         """Handler for Help menu command to open the TWiT API documentation URL."""

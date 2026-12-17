@@ -4,7 +4,6 @@ import asyncio
 import io
 import os
 import subprocess
-import sys
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -16,7 +15,6 @@ from textual.widgets import Button
 from toga_textual_backend import (
     ChoiceDialog,
     RateLimitScreen,
-    SplashScreen,
     TextualChoiceDialogScreen,
     patch_toga_textual,
 )
@@ -339,8 +337,10 @@ class TestTUIStreamingAndStdout(unittest.TestCase):
                     await pilot.press("enter")
                     await pilot.pause()
 
-                    # 2. Trigger API test result dialog from a background thread
-                    worker2 = threading.Thread(target=lambda: form.show_api_test_dialog(False, "Auth failed"))
+                    # 2. Trigger an API connectivity error dialog from a background thread
+                    worker2 = threading.Thread(
+                        target=lambda: form._show_dialog_threadsafe("error", "API Connection", "Unavailable")
+                    )
                     worker2.start()
                     worker2.join(timeout=2.0)
 
