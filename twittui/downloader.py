@@ -712,13 +712,10 @@ class DownloaderMixin:
         if audio_only is None:
             audio_only = self.is_audio_only()
 
-        # Direct attribute on target
-        media_url = getattr(target, 'media_url', None)
-        if self.is_valid_media_url(media_url):
-            if (audio_only and self.is_audio_url(media_url)) or (not audio_only and self.is_video_url(media_url)):
-                return media_url
-        else:
-            media_url = None
+        # Preserve a direct public URL as a fallback after checking Club and episode metadata.
+        fallback_media_url = getattr(target, 'media_url', None)
+        if not self.is_valid_media_url(fallback_media_url):
+            fallback_media_url = None
 
         show_name = self._selected_show_name()
 
@@ -757,7 +754,7 @@ class DownloaderMixin:
         if resolved and self.is_valid_media_url(resolved):
             return resolved
 
-        return media_url if self.is_valid_media_url(media_url) else None
+        return fallback_media_url if self.is_valid_media_url(fallback_media_url) else None
 
     def show_download_complete_dialog(self, dest_dir: str, downloaded_files: list) -> None:
         """Display a modal dialog listing the destination folder and all downloaded filenames."""
@@ -913,10 +910,14 @@ class DownloaderMixin:
                     media_url = target.selected_media_url
                 elif preferred_resolution:
                     cand_res = worker.get_available_resolutions(target, audio_only=audio_only)
-                    matched_res_dict = next(
-                        (r for r in cand_res if r.get('id') == preferred_resolution or r.get('type') == preferred_resolution),
-                        None,
-                    )
+                    matched_res_dict = next((r for r in cand_res if r.get('id') == preferred_resolution), None)
+                    if matched_res_dict is None and preferred_resolution not in {
+                        'club_twit_video', 'club_twit_audio', 'club_twit'
+                    }:
+                        matched_res_dict = next(
+                            (r for r in cand_res if r.get('type') == preferred_resolution),
+                            None,
+                        )
                     media_url = (matched_res_dict['url'] if matched_res_dict else None) or worker.resolve_target_media_url(target, audio_only=audio_only)
                 else:
                     media_url = worker.resolve_target_media_url(target, audio_only=audio_only)
@@ -1077,12 +1078,29 @@ class DownloaderMixin:
                         prompt_title = "Select Batch Download Format"
                         prompt_msg = f"Multiple audio formats available across the {len(targets)} selected episodes. Which format do you prefer?"
                     else:
-                        batch_options = [
+                        club_video = next(
+                            (
+                                resolution
+                                for episode_resolutions in all_resolutions
+                                for resolution in episode_resolutions
+                                if resolution.get('id') == 'club_twit_video'
+                            ),
+                            None,
+                        )
+                        batch_options = []
+                        if club_video:
+                            batch_options.append({
+                                'id': club_video['id'],
+                                'name': club_video['name'],
+                                'label': club_video['label'],
+                                'type': club_video['type'],
+                            })
+                        batch_options.extend([
                             {'id': 'video_hd', 'name': 'HD Video (1080p/720p)', 'label': 'HD Video (1080p/720p) - High Quality', 'type': 'video'},
                             {'id': 'video_large', 'name': 'Large Video (540p/480p)', 'label': 'Large Video (540p/480p) - Medium Quality', 'type': 'video'},
                             {'id': 'video_small', 'name': 'Small / Mobile Video (360p)', 'label': 'Small / Mobile Video (360p) - Low Bandwidth', 'type': 'video'},
                             {'id': 'video_audio', 'name': 'Audio Only (MP3/M4A)', 'label': 'Audio Only (MP3/M4A) - Audio Only', 'type': 'audio'},
-                        ]
+                        ])
                         prompt_title = "Select Batch Download Resolution"
                         prompt_msg = f"Multiple resolutions available across the {len(targets)} selected episodes. Which resolution do you prefer?"
 

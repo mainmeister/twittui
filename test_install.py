@@ -453,12 +453,17 @@ class TestInstallOption(unittest.TestCase):
     @patch("installer.check_python_shared_library", return_value=(True, ""))
     @patch("subprocess.run")
     def test_build_executable_includes_icon_and_resources(self, mock_run: MagicMock, mock_check: MagicMock) -> None:
-        """Verify build_executable includes --icon and --add-data for resources directory."""
+        """Verify build_executable includes current API docs and resources in the executable."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             dist_dir = os.path.join(tmp_dir, "dist")
             res_dir = os.path.join(tmp_dir, "resources")
             os.makedirs(dist_dir, exist_ok=True)
             os.makedirs(res_dir, exist_ok=True)
+
+            with open(os.path.join(tmp_dir, "openapi.json"), "w", encoding="utf-8") as f:
+                f.write("{}")
+            with open(os.path.join(tmp_dir, "twittv.apib"), "w", encoding="utf-8") as f:
+                f.write("historical API Blueprint")
 
             # Create dummy icon files
             with open(os.path.join(res_dir, "twittui.png"), "w") as f:
@@ -483,6 +488,9 @@ class TestInstallOption(unittest.TestCase):
             data_flags = [arg for arg in cmd if arg.startswith("--add-data=")]
             has_resources = any("resources" in arg for arg in data_flags)
             self.assertTrue(has_resources, f"resources data flag missing from command: {cmd}")
+            openapi_flag = f"--add-data={os.path.join(tmp_dir, 'openapi.json')}{os.pathsep}."
+            self.assertIn(openapi_flag, data_flags)
+            self.assertFalse(any("twittv.apib" in arg for arg in data_flags))
 
     def test_resolve_app_icon(self) -> None:
         """Verify resolve_app_icon locates valid application icon resources."""

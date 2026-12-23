@@ -1,4 +1,4 @@
-"""Packaged runtime assets (README, API Blueprint, RSS styles, icons) loaded via importlib.resources."""
+"""Packaged runtime assets (README, OpenAPI spec, RSS styles, icons) loaded via importlib.resources."""
 
 from __future__ import annotations
 

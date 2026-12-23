@@ -451,7 +451,8 @@ twittui/
 ├── test_tooltips.py         # UI widget tooltip bindings and accessibility tests
 ├── test_youtube_download.py # YouTube video stream resolution and download tests
 ├── pyproject.toml           # Modern Python build-system configuration
-├── twittv.apib              # Full API Blueprint documentation for TWiT.tv REST API v1.0
+├── openapi.json             # Current public API OpenAPI specification
+├── twittv.apib              # Archived historical API Blueprint; obsolete 3scale instructions
 ├── Layout_spec_for_AI.txt   # UI specification and control layout blueprint
 ├── feed-style.css           # Modern, responsive CSS stylesheet for podcast RSS feeds
 ├── feed-style.xsl           # Standalone XSLT 1.0 transformation template for podcast RSS feeds
@@ -569,7 +570,7 @@ TwitTUI provides dedicated visual feedback to keep users informed during startup
 
 1. **PyInstaller Automated Compilation (`build_executable`)**:
    - Detects or installs `pyinstaller` dynamically within the active virtual environment.
-   - Adds `feed-style.css`, `feed-style.xsl`, `twittv.apib`, `README.md`, and `resources/` when present; icon generation is attempted if needed.
+   - Adds `openapi.json`, `feed-style.css`, `feed-style.xsl`, `README.md`, and `resources/` when present; icon generation is attempted if needed.
    - Embeds a platform application icon if available.
    - Collects `toga`, `toga_textual`, `textual`, `dotenv`, and `requests`; `toga_gtk` and `gi` are collected when detected. GTK override imports are also specified.
    - Produces a single non-debug standalone executable in `dist/twittui` (or `dist/twittui.exe`).
@@ -602,7 +603,7 @@ TwitTUI's Snap package provides containerized, cross-distribution deployment on 
   - Initializes a standalone Python virtual environment inside `$CRAFT_PART_INSTALL`.
   - Upgrades `pip`, installs pinned runtime dependencies from `requirements-snap.txt`, and installs the project from `pyproject.toml` with `pip install --no-deps .`.
   - Compiles GLib schemas via `glib-compile-schemas` and generates MIME type index via `update-mime-database`.
-  - Copies launcher script (`launcher.sh` -> `bin/twittui-launcher`), desktop entry, application icons, stylesheets, and API blueprint assets.
+  - Copies launcher script (`launcher.sh` -> `bin/twittui-launcher`), desktop entry, application icons, stylesheets, and the current `openapi.json` specification.
 
 #### 2. Sandboxed Runtime Launcher (`snap/local/launcher.sh`)
 
@@ -954,7 +955,7 @@ The `determine_download_filename(target, media_url)` method sanitizes filenames 
 
 ### Public REST API Integration (`openapi.json`)
 
-TwitTUI uses the read-only public API at `https://api.twit.tv/api/v1.0/`. It requires no account, API key, or authentication headers. The current OpenAPI specification is bundled at `openapi.json` and `twittui/resources/openapi.json`, rendered in the Help menu, and published at `https://apidocs.twit.tv/openapi.json`.
+TwitTUI uses the read-only public API at `https://api.twit.tv/api/v1.0/`. It requires no account, API key, or authentication headers. The current OpenAPI specification is bundled at `openapi.json` and `twittui/resources/openapi.json`, rendered in the Help menu, and published at `https://apidocs.twit.tv/openapi.json`. TWiT recommends migrating from the former `https://twit.tv/api/v1.0/` host before 3scale access ends on June 30, 2027; see the [API migration announcement](https://twit.tv/posts/inside-twit/changes-twit-api-what-app-developers-need-know).
 
 #### Key Endpoints Used by TwitTUI:
 - `GET /shows?page=1&range=1000`: Fetches active and legacy show lists, identifiers, start dates (`created`), and active status (`active`) in a single query.

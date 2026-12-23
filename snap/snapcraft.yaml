@@ -70,7 +70,7 @@ parts:
       - resources
       - feed-style.css
       - feed-style.xsl
-      - twittv.apib
+      - openapi.json
       - README.md
       - .env.example
     prime:
@@ -81,7 +81,7 @@ parts:
       - resources
       - feed-style.css
       - feed-style.xsl
-      - twittv.apib
+      - openapi.json
       - README.md
       - .env.example
     build-packages:
@@ -149,6 +149,6 @@ parts:
       # do not copy test_*.py, setup.py, or developer .env files into the snap root).
       cp -a resources $CRAFT_PART_INSTALL/ 2>/dev/null || true
       cp -a feed-style.css feed-style.xsl $CRAFT_PART_INSTALL/ 2>/dev/null || true
-      cp -a twittv.apib $CRAFT_PART_INSTALL/ 2>/dev/null || true
+      cp -a openapi.json $CRAFT_PART_INSTALL/ 2>/dev/null || true
       cp -a README.md $CRAFT_PART_INSTALL/ 2>/dev/null || true
       cp -a .env.example $CRAFT_PART_INSTALL/ 2>/dev/null || true

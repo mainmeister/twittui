@@ -7,6 +7,7 @@ os.environ.setdefault('TOGA_BACKEND', 'toga_textual')
 
 import twittui_form
 from twittui_form import TwitTUIForm
+from twittui.shows import get_show_entry
 
 
 class TestShowCatalog(unittest.TestCase):
@@ -15,6 +16,21 @@ class TestShowCatalog(unittest.TestCase):
         limiter = patch('twittui_form.api_rate_limiter.get', side_effect=lambda *args, **kwargs: twittui_form.requests.get(*args, **kwargs))
         limiter.start()
         self.addCleanup(limiter.stop)
+
+    def test_hands_on_ai_uses_club_twit_feeds(self):
+        entry = get_show_entry('Hands-On AI')
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry.public_feeds, ('hoai_video_hd.xml', 'hoai.xml'))
+        self.assertEqual(entry.memberful_feeds, (26749, 26748))
+
+        with patch.dict(os.environ, {'twitcluburl': 'https://twit.memberfulcontent.com/rss/9999?auth=test'}), \
+                patch.object(self.form, 'fetch_memberful_feed_items', return_value=[]) as fetch_feed:
+            self.form.fetch_club_twit_rss_items('Hands-On AI', audio_only=False)
+            self.assertEqual([call.args[0] for call in fetch_feed.call_args_list], [26749, 26748, 9999])
+
+            fetch_feed.reset_mock()
+            self.form.fetch_club_twit_rss_items('Hands-On AI', audio_only=True)
+            self.assertEqual([call.args[0] for call in fetch_feed.call_args_list], [26748, 26749, 9999])
 
     @patch('twittui_form.requests.get')
     def test_public_api_catalog_does_not_require_credentials(self, get):

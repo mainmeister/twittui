@@ -1004,6 +1004,15 @@ class MediaMixin:
                 if is_aud:
                     _add_cand('audio', 'Audio Only (MP3/M4A)', 'audio', resolved_url)
 
+        club_resolutions = [
+            resolution for resolution in resolutions
+            if resolution.get('id') in ('club_twit_video', 'club_twit_audio', 'club_twit')
+        ]
+        if club_resolutions:
+            resolutions = club_resolutions + [
+                resolution for resolution in resolutions if resolution not in club_resolutions
+            ]
+
         return resolutions
 
     async def prompt_resolution_choice(self, title: str, message: str, resolutions: list[dict]) -> dict | None:

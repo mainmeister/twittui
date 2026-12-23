@@ -294,7 +294,7 @@ def build_executable(
         cmd.append("--strip")
 
     # Add data assets if present in the project directory
-    data_files = ["feed-style.css", "feed-style.xsl", "twittv.apib", "README.md"]
+    data_files = ["feed-style.css", "feed-style.xsl", "openapi.json", "README.md"]
     for df in data_files:
         full_df = os.path.join(root, df)
         if os.path.isfile(full_df):

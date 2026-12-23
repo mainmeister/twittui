@@ -4,6 +4,7 @@ import os
 import unittest
 import unittest.mock
 import asyncio
+from types import SimpleNamespace
 
 os.environ.setdefault('TOGA_BACKEND', 'toga_textual')
 
@@ -148,6 +149,180 @@ class TestTwitTUIResolutions(unittest.TestCase):
 
         self.form.download_episodes_batch([target], preferred_resolution='video_small')
         self.assertEqual(downloaded_urls, ['https://twit.tv/ep101_small.mp4'])
+
+    def test_club_twit_resolution_is_offered_first(self) -> None:
+        episode = {
+            'id': 'hoai-42',
+            'number': '42',
+            'title': 'Hands-On AI 42: A Test Episode',
+            'video_hd': {'mediaUrl': 'https://twit.tv/hoai42_public.mp4', 'fileSize': 1000000},
+        }
+        club_item = {
+            'title': 'Hands-On AI 42: A Test Episode',
+            'number': '42',
+            'enclosure_url': 'https://cdn.twit.tv/hoai42_club.mp4',
+            'enclosure_length': '2000000',
+        }
+
+        with unittest.mock.patch.object(self.form, 'fetch_club_twit_rss_items', return_value=[club_item]):
+            resolutions = self.form.get_available_resolutions(episode, show_name='Hands-On AI')
+
+        self.assertEqual([r['id'] for r in resolutions], ['club_twit_video', 'video_hd'])
+        self.assertEqual(resolutions[0]['url'], club_item['enclosure_url'])
+
+    def test_resolve_target_media_url_prefers_club_over_direct_public_url(self) -> None:
+        episode = {
+            'id': 'hoai-42',
+            'number': '42',
+            'title': 'Hands-On AI 42: A Test Episode',
+            'show': 'Hands-On AI',
+            'video_hd': {'mediaUrl': 'https://twit.tv/hoai42_public.mp4'},
+        }
+        target = SimpleNamespace(
+            episode_data=episode,
+            episode='42',
+            title=episode['title'],
+            media_url='https://twit.tv/hoai42_public.mp4',
+        )
+        club_item = {
+            'title': episode['title'],
+            'number': '42',
+            'enclosure_url': 'https://cdn.twit.tv/hoai42_club.mp4',
+        }
+        self.form._selected_show_name = lambda: 'Hands-On AI'
+
+        with unittest.mock.patch.object(self.form, 'fetch_club_twit_rss_items', return_value=[club_item]):
+            resolved_url = self.form.resolve_target_media_url(target)
+
+        self.assertEqual(resolved_url, club_item['enclosure_url'])
+
+    def test_batch_download_matches_club_format_id_before_video_fallback(self) -> None:
+        episode = {
+            'id': 'hoai-42',
+            'number': '42',
+            'title': 'Hands-On AI 42: A Test Episode',
+            'show': 'Hands-On AI',
+            'video_hd': {'mediaUrl': 'https://twit.tv/hoai42_public.mp4'},
+        }
+        target = SimpleNamespace(
+            episode_data=episode,
+            episode='42',
+            title=episode['title'],
+            media_url='https://twit.tv/hoai42_public.mp4',
+        )
+        club_item = {
+            'title': episode['title'],
+            'number': '42',
+            'enclosure_url': 'https://cdn.twit.tv/hoai42_club.mp4',
+        }
+        downloaded_urls = []
+        self.form._selected_show_name = lambda: 'Hands-On AI'
+        self.form.download_episode_file = lambda url, dest, block, progress_callback=None, expected_size=None: downloaded_urls.append(url) or True
+        self.form.get_destination_folder = lambda: '/tmp'
+        self.form.determine_download_filename = lambda target, url: 'hands-on-ai.mp4'
+
+        with unittest.mock.patch.object(self.form, 'fetch_club_twit_rss_items', return_value=[club_item]):
+            self.form.download_episodes_batch([target], preferred_resolution='club_twit_video')
+
+        self.assertEqual(downloaded_urls, [club_item['enclosure_url']])
+
+    def test_batch_download_falls_back_to_public_when_club_episode_is_missing(self) -> None:
+        episode = {
+            'number': '43',
+            'title': 'Hands-On AI 43: Another Test Episode',
+            'show': 'Hands-On AI',
+            'video_hd': {'mediaUrl': 'https://twit.tv/hoai43_public.mp4'},
+        }
+        target = SimpleNamespace(
+            episode_data=episode,
+            episode='43',
+            title=episode['title'],
+            media_url='https://twit.tv/hoai43_public.mp4',
+        )
+        downloaded_urls = []
+        self.form._selected_show_name = lambda: 'Hands-On AI'
+        self.form.download_episode_file = lambda url, dest, block, progress_callback=None, expected_size=None: downloaded_urls.append(url) or True
+        self.form.get_destination_folder = lambda: '/tmp'
+        self.form.determine_download_filename = lambda target, url: 'hands-on-ai.mp4'
+
+        with unittest.mock.patch.object(self.form, 'fetch_club_twit_rss_items', return_value=[]):
+            self.form.download_episodes_batch([target], preferred_resolution='club_twit_video')
+
+        self.assertEqual(downloaded_urls, ['https://twit.tv/hoai43_public.mp4'])
+
+    def test_batch_download_honors_public_format_when_club_is_available(self) -> None:
+        episode = {
+            'number': '42',
+            'title': 'Hands-On AI 42: A Test Episode',
+            'show': 'Hands-On AI',
+            'video_hd': {'mediaUrl': 'https://twit.tv/hoai42_public_hd.mp4'},
+            'video_small': {'mediaUrl': 'https://twit.tv/hoai42_public_small.mp4'},
+        }
+        target = SimpleNamespace(
+            episode_data=episode,
+            episode='42',
+            title=episode['title'],
+            media_url='https://twit.tv/hoai42_public_hd.mp4',
+        )
+        club_item = {
+            'title': episode['title'],
+            'number': '42',
+            'enclosure_url': 'https://cdn.twit.tv/hoai42_club.mp4',
+        }
+        downloaded_urls = []
+        self.form._selected_show_name = lambda: 'Hands-On AI'
+        self.form.download_episode_file = lambda url, dest, block, progress_callback=None, expected_size=None: downloaded_urls.append(url) or True
+        self.form.get_destination_folder = lambda: '/tmp'
+        self.form.determine_download_filename = lambda target, url: 'hands-on-ai.mp4'
+
+        with unittest.mock.patch.object(self.form, 'fetch_club_twit_rss_items', return_value=[club_item]):
+            self.form.download_episodes_batch([target], preferred_resolution='video_small')
+
+        self.assertEqual(downloaded_urls, ['https://twit.tv/hoai42_public_small.mp4'])
+
+    def test_batch_prompt_includes_club_video_choice(self) -> None:
+        targets = [
+            SimpleNamespace(episode='42', title='Hands-On AI 42', episode_data={}),
+            SimpleNamespace(episode='43', title='Hands-On AI 43', episode_data={}),
+        ]
+        choices = [
+            {'id': 'club_twit_video', 'name': 'Club TWiT Video (No Commercials)', 'label': 'Club TWiT Video', 'type': 'video', 'url': 'https://cdn.twit.tv/hoai42_club.mp4'},
+            {'id': 'video_hd', 'name': 'HD Video', 'label': 'HD Video', 'type': 'video', 'url': 'https://twit.tv/hoai42_public.mp4'},
+        ]
+        self.form.episodes_list = SimpleNamespace(selection=targets)
+        self.form.is_audio_only = lambda: False
+        self.form.get_available_resolutions = unittest.mock.MagicMock(return_value=choices)
+        self.form.get_destination_folder = lambda: '/tmp'
+        self.form.get_block_size = lambda: 8192
+        self.form.is_show_folders_enabled = lambda: False
+        self.form._network_snapshot = lambda: self.form
+        prompted_choices = []
+
+        async def mock_prompt(title, message, resolutions):
+            prompted_choices.extend(resolutions)
+            return next(choice for choice in resolutions if choice['id'] == 'club_twit_video')
+
+        async def inline_to_thread(func, *args, **kwargs):
+            return func(*args, **kwargs)
+
+        self.form.prompt_resolution_choice = mock_prompt
+
+        class ImmediateThread:
+            def __init__(self, target, args=(), kwargs=None, daemon=None):
+                self.target = target
+                self.args = args
+                self.kwargs = kwargs or {}
+
+            def start(self):
+                self.target(*self.args, **self.kwargs)
+
+        with unittest.mock.patch('asyncio.to_thread', new=inline_to_thread), \
+                unittest.mock.patch('twittui.downloader.threading.Thread', ImmediateThread), \
+                unittest.mock.patch.object(self.form, 'download_episodes_batch') as download_batch:
+            asyncio.run(self.form.on_download_press())
+
+        self.assertEqual(prompted_choices[0]['id'], 'club_twit_video')
+        self.assertEqual(download_batch.call_args.args[1], 'club_twit_video')
 
     def test_batch_download_honors_selected_media_url_override(self) -> None:
         """Verify target.selected_media_url overrides default resolution in batch worker."""

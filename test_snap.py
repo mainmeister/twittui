@@ -1,5 +1,6 @@
 """Unit tests for TwitTUI Snap packaging specification and configuration."""
 
+import json
 import os
 import stat
 import subprocess
@@ -97,6 +98,10 @@ class TestSnapPackaging(unittest.TestCase):
                 self.assertNotIn("*.py", entries)
                 self.assertNotIn("*.md", entries)
                 self.assertIn(".env.example", entries)
+                self.assertIn("openapi.json", entries)
+                self.assertNotIn("twittv.apib", entries)
+            self.assertIn("cp -a openapi.json", twittui_part["override-build"])
+            self.assertNotIn("cp -a twittv.apib", twittui_part["override-build"])
         else:
             plugs = self._extract_yaml_list(content, "plugs")
             for required_plug in ["network", "audio-playback", "home", "desktop", "x11", "wayland"]:
@@ -115,6 +120,8 @@ class TestSnapPackaging(unittest.TestCase):
                 self.assertNotIn("*.py", entries)
                 self.assertNotIn("*.md", entries)
                 self.assertIn(".env.example", entries)
+                self.assertIn("openapi.json", entries)
+                self.assertNotIn("twittv.apib", entries)
 
             self.assertIn("override-pull:", content)
             self.assertIn("craftctl default", content)
@@ -122,6 +129,8 @@ class TestSnapPackaging(unittest.TestCase):
             self.assertIn("pip install --no-deps .", content)
             self.assertIn("update-mime-database", content)
             self.assertNotIn("cp -a *.py", content)
+            self.assertIn("cp -a openapi.json", content)
+            self.assertNotIn("cp -a twittv.apib", content)
 
         # Verify .env.example template referenced by launcher.sh exists, uses valid keys, and contains no secrets
         env_example_path = os.path.join(self.project_root, ".env.example")
@@ -347,6 +356,21 @@ class TestSnapPackaging(unittest.TestCase):
                 resolved = resolve_app_icon()
                 self.assertIsNotNone(resolved)
                 self.assertTrue(resolved.startswith(os.path.join(tmp_snap, "resources")))
+
+    def test_current_openapi_is_available_as_package_resource(self) -> None:
+        """Verify the installed package retains the current OpenAPI fallback resource."""
+        from twittui.resources import read_resource_text
+
+        top_level_path = os.path.join(self.project_root, "openapi.json")
+        self.assertTrue(os.path.isfile(top_level_path))
+        with open(top_level_path, "r", encoding="utf-8") as f:
+            top_level_document = json.load(f)
+
+        specification = read_resource_text("openapi.json")
+        self.assertIsNotNone(specification)
+        document = json.loads(specification)
+        self.assertEqual(document["servers"][0]["url"], "https://api.twit.tv")
+        self.assertEqual(top_level_document["servers"][0]["url"], document["servers"][0]["url"])
 
 
 if __name__ == "__main__":
