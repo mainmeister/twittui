@@ -767,6 +767,31 @@ class DownloaderMixin:
         title = "Downloads Complete"
         self._show_dialog_threadsafe("info", title, message, prefer_main=True)
 
+    def show_download_batch_summary(
+        self,
+        dest_dir: str,
+        downloaded_files: list,
+        failed_episodes: list,
+        cancelled_episodes: list,
+        unprocessed_episodes: list,
+    ) -> None:
+        """Report incomplete batch results without implying every selected episode was downloaded."""
+        lines = [f"Folder: {dest_dir}", f"Downloaded: {len(downloaded_files)} episode(s)"]
+        if failed_episodes:
+            lines.append("Failed:")
+            lines.extend(f"- {episode}" for episode in failed_episodes)
+        if cancelled_episodes:
+            lines.append("Cancelled:")
+            lines.extend(f"- {episode}" for episode in cancelled_episodes)
+        if unprocessed_episodes:
+            lines.append("Not started:")
+            lines.extend(f"- {episode}" for episode in unprocessed_episodes)
+
+        cancelled_only = bool(cancelled_episodes or unprocessed_episodes) and not failed_episodes
+        title = "Download Cancelled" if cancelled_only else "Download Incomplete"
+        kind = "info" if cancelled_only else "error"
+        self._show_dialog_threadsafe(kind, title, "\n".join(lines), prefer_main=True)
+
     @staticmethod
     def _parse_expected_byte_size(val: Any) -> int | None:
         """Parse a positive byte-size value (> 1000 bytes), rejecting booleans and duration strings."""
@@ -792,9 +817,12 @@ class DownloaderMixin:
             if res_size is not None:
                 return res_size
 
-        selected_size = self._parse_expected_byte_size(getattr(target, 'selected_media_size', None))
-        if selected_size is not None:
-            return selected_size
+        selected_media_url = str(getattr(target, 'selected_media_url', '') or '').strip()
+        matched_url = str(matched_resolution.get('url') or '').strip() if isinstance(matched_resolution, dict) else ''
+        if not matched_url or not selected_media_url or matched_url == selected_media_url:
+            selected_size = self._parse_expected_byte_size(getattr(target, 'selected_media_size', None))
+            if selected_size is not None:
+                return selected_size
 
         ep_source = None
         if hasattr(target, 'episode_data') and isinstance(target.episode_data, dict):
@@ -887,6 +915,10 @@ class DownloaderMixin:
         self._download_audio_only = audio_only
 
         downloaded_files = []
+        failed_episodes = []
+        cancelled_episodes = []
+        unprocessed_episodes = []
+        was_cancelled = False
         total_targets = len(targets) if targets else 1
 
         _logger.info(f"Starting batch download for {len(targets)} episode(s) to '{base_dest_dir}' (block size: {block_size})...")
@@ -895,35 +927,64 @@ class DownloaderMixin:
                 os.makedirs(base_dest_dir, exist_ok=True)
             except Exception as e:
                 _logger.warning(f"Error creating destination directory '{base_dest_dir}': {e}")
+                failed_episodes.extend(
+                    f"{getattr(target, 'title', str(target))}: destination folder could not be created"
+                    for target in targets
+                )
                 self.reset_progress()
                 return
 
             for idx_0, target in enumerate(targets):
                 if getattr(self, '_cancel_download', False):
                     _logger.info("Batch download cancelled.")
+                    was_cancelled = True
+                    unprocessed_episodes.extend(
+                        f"{getattr(pending, 'title', str(pending))}"
+                        for pending in targets[idx_0:]
+                    )
                     break
                 target_title = getattr(target, 'title', str(target))
                 target_num = getattr(target, 'episode', '')
+                target_label = f"{target_num}: {target_title}" if target_num else target_title
 
                 matched_res_dict = None
-                if hasattr(target, 'selected_media_url') and target.selected_media_url:
-                    media_url = target.selected_media_url
+                try:
+                    available_resolutions = worker.get_available_resolutions(target, audio_only=audio_only)
+                except Exception as e:
+                    _logger.warning("Could not list formats for '%s' (%s)", target_title, type(e).__name__)
+                    available_resolutions = []
+
+                selected_url = getattr(target, 'selected_media_url', None)
+                selected_resolution = getattr(target, 'selected_resolution', None)
+                if selected_url:
+                    media_url = selected_url
+                    matched_res_dict = next(
+                        (r for r in available_resolutions if r.get('url') == media_url),
+                        None,
+                    )
                 elif preferred_resolution:
-                    cand_res = worker.get_available_resolutions(target, audio_only=audio_only)
-                    matched_res_dict = next((r for r in cand_res if r.get('id') == preferred_resolution), None)
+                    matched_res_dict = next(
+                        (r for r in available_resolutions if r.get('id') == preferred_resolution),
+                        None,
+                    )
                     if matched_res_dict is None and preferred_resolution not in {
                         'club_twit_video', 'club_twit_audio', 'club_twit'
                     }:
                         matched_res_dict = next(
-                            (r for r in cand_res if r.get('type') == preferred_resolution),
+                            (r for r in available_resolutions if r.get('type') == preferred_resolution),
                             None,
                         )
                     media_url = (matched_res_dict['url'] if matched_res_dict else None) or worker.resolve_target_media_url(target, audio_only=audio_only)
                 else:
                     media_url = worker.resolve_target_media_url(target, audio_only=audio_only)
+                    matched_res_dict = next(
+                        (r for r in available_resolutions if r.get('url') == media_url),
+                        None,
+                    )
 
                 if not media_url:
                     _logger.warning(f"[{idx_0 + 1}/{total_targets}] No media URL found for episode: {target_num} {target_title}")
+                    failed_episodes.append(f"{target_label}: no media URL found")
                     batch_pct = ((idx_0 + 1) / total_targets) * 100.0
                     self.update_progress(batch_pct, 100.0)
                     continue
@@ -934,37 +995,113 @@ class DownloaderMixin:
                     os.makedirs(item_dest_dir, exist_ok=True)
                 except Exception as e:
                     _logger.warning(f"Error creating destination directory '{item_dest_dir}': {e}")
-                    item_dest_dir = base_dest_dir
-
-                filename = worker.determine_download_filename(target, media_url)
-                dest_filepath = os.path.join(item_dest_dir, filename)
-
-                # Attempt to extract known expected enclosure byte size (excluding top-level 'length',
-                # which holds episode duration rather than file size).
-                expected_size = self._extract_expected_byte_size(
-                    target, media_url=media_url, matched_resolution=matched_res_dict
-                )
-
-                sanitized_log_url = safe_url_for_log(media_url)
-                _logger.info(f"[{idx_0 + 1}/{total_targets}] Downloading '{target_title}' -> {dest_filepath} from {sanitized_log_url}")
-
-                def _item_progress(downloaded_bytes: int, total_bytes: int, item_idx=idx_0):
-                    if total_bytes > 0:
-                        item_frac = min(1.0, max(0.0, downloaded_bytes / total_bytes))
-                    else:
-                        item_frac = 0.0
-                    batch_pct = ((item_idx + item_frac) / total_targets) * 100.0
+                    failed_episodes.append(f"{target_label}: show folder could not be created")
+                    batch_pct = ((idx_0 + 1) / total_targets) * 100.0
                     self.update_progress(batch_pct, 100.0)
+                    continue
 
-                self._last_downloaded_path = None
-                success = self.download_episode_file(media_url, dest_filepath, block_size, progress_callback=_item_progress, expected_size=expected_size)
+                selected_type = matched_res_dict.get('type') if isinstance(matched_res_dict, dict) else None
+                if selected_type not in {'audio', 'video'}:
+                    selected_type = 'audio' if worker.is_audio_url(media_url) else 'video'
+                    requested_resolution = selected_resolution if selected_url else preferred_resolution
+                    if requested_resolution in {'audio', 'video_audio', 'club_twit_audio'}:
+                        requested_type = 'audio'
+                    elif requested_resolution in {'video', 'video_hd', 'video_large', 'video_small', 'club_twit_video'}:
+                        requested_type = 'video'
+                    elif audio_only:
+                        requested_type = 'audio'
+                    else:
+                        requested_type = None
+                    if requested_type and selected_type != requested_type:
+                        failed_episodes.append(f"{target_label}: selected {requested_type} format URL was unavailable")
+                        batch_pct = ((idx_0 + 1) / total_targets) * 100.0
+                        self.update_progress(batch_pct, 100.0)
+                        continue
+                    if requested_type:
+                        selected_type = requested_type
+
+                candidate_formats = [(media_url, matched_res_dict)]
+                seen_urls = {media_url}
+                for resolution in available_resolutions:
+                    candidate_url = resolution.get('url')
+                    if (
+                        candidate_url
+                        and candidate_url not in seen_urls
+                        and resolution.get('type') == selected_type
+                    ):
+                        candidate_formats.append((candidate_url, resolution))
+                        seen_urls.add(candidate_url)
+
+                success = False
+                successful_filename = ''
+                for candidate_idx, (candidate_url, candidate_resolution) in enumerate(candidate_formats):
+                    attempts_for_candidate = 2 if candidate_idx == 0 else 1
+                    filename = worker.determine_download_filename(target, candidate_url)
+                    dest_filepath = os.path.join(item_dest_dir, filename)
+                    expected_size = self._extract_expected_byte_size(
+                        target, media_url=candidate_url, matched_resolution=candidate_resolution
+                    )
+                    for attempt_idx in range(attempts_for_candidate):
+                        if getattr(self, '_cancel_download', False):
+                            break
+
+                        sanitized_log_url = safe_url_for_log(candidate_url)
+                        _logger.info(
+                            f"[{idx_0 + 1}/{total_targets}] Downloading '{target_title}' -> {dest_filepath} "
+                            f"from {sanitized_log_url} (attempt {attempt_idx + 1}/{attempts_for_candidate})"
+                        )
+
+                        def _item_progress(downloaded_bytes: int, total_bytes: int, item_idx=idx_0):
+                            if total_bytes > 0:
+                                item_frac = min(1.0, max(0.0, downloaded_bytes / total_bytes))
+                            else:
+                                item_frac = 0.0
+                            batch_pct = ((item_idx + item_frac) / total_targets) * 100.0
+                            self.update_progress(batch_pct, 100.0)
+
+                        self._last_downloaded_path = None
+                        try:
+                            success = self.download_episode_file(
+                                candidate_url,
+                                dest_filepath,
+                                block_size,
+                                progress_callback=_item_progress,
+                                expected_size=expected_size,
+                            )
+                        except Exception as e:
+                            _logger.warning(
+                                "Download attempt failed for '%s' (%s)", target_title, type(e).__name__
+                            )
+                            success = False
+
+                        if success:
+                            successful_filename = (
+                                os.path.basename(self._last_downloaded_path)
+                                if self._last_downloaded_path
+                                else filename
+                            )
+                            break
+                        if getattr(self, '_cancel_download', False):
+                            break
+                    if success or getattr(self, '_cancel_download', False):
+                        break
+
                 if success:
-                    actual_filename = os.path.basename(self._last_downloaded_path) if self._last_downloaded_path else filename
                     if show_folders_enabled:
-                        rel_path = os.path.join(show_folder, actual_filename) if show_folder else actual_filename
+                        rel_path = os.path.join(show_folder, successful_filename) if show_folder else successful_filename
                         downloaded_files.append(rel_path)
                     else:
-                        downloaded_files.append(actual_filename)
+                        downloaded_files.append(successful_filename)
+                elif getattr(self, '_cancel_download', False):
+                    was_cancelled = True
+                    cancelled_episodes.append(target_label)
+                    unprocessed_episodes.extend(
+                        f"{getattr(pending, 'title', str(pending))}"
+                        for pending in targets[idx_0 + 1:]
+                    )
+                    break
+                else:
+                    failed_episodes.append(f"{target_label}: all available formats failed")
 
                 batch_pct = ((idx_0 + 1) / total_targets) * 100.0
                 self.update_progress(batch_pct, 100.0)
@@ -993,8 +1130,16 @@ class DownloaderMixin:
                 download_lock.release()
             if getattr(self, '_cancel_download', False):
                 self.reset_progress()
-            if downloaded_files:
+            if downloaded_files and not failed_episodes and not was_cancelled and len(downloaded_files) == len(targets):
                 self.show_download_complete_dialog(base_dest_dir, downloaded_files)
+            elif failed_episodes or was_cancelled or unprocessed_episodes:
+                self.show_download_batch_summary(
+                    base_dest_dir,
+                    downloaded_files,
+                    failed_episodes,
+                    cancelled_episodes,
+                    unprocessed_episodes,
+                )
 
     async def on_download_press(self, widget=None) -> None:
         """Process selected episodes for batch download with resolution prompt if multiple are available."""

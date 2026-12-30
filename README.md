@@ -242,6 +242,22 @@ In strict Snap confinement, user settings and download preferences are saved ins
    python installer.py --install
    ```
 
+#### Windows Installer
+
+For a graphical per-user installer of the Windows x64 executable, install NSIS 3 and compile the installer from the repository root:
+
+```bash
+makensis packaging/windows/twittui.nsi
+```
+
+This packages `dist/twittui-1.1.0-windows-x64.exe` into `dist/twittui-1.1.0-windows-x64-setup.exe`. To package a different executable or version, override the build definitions:
+
+```bash
+makensis /DAPP_VERSION=1.1.0 /DSOURCE_EXE=dist/twittui-1.1.0-windows-x64.exe /DOUT_FILE=dist/twittui-1.1.0-windows-x64-setup.exe packaging/windows/twittui.nsi
+```
+
+The installer requires 64-bit Windows, installs without administrator privileges under the current user's Programs directory, adds a Start Menu shortcut, and offers an optional desktop shortcut. Remove TwitTUI from Windows Settings → Apps or run `Uninstall.exe` from its install directory. Uninstall removes the application executable and shortcuts but leaves other files in the install directory untouched.
+
    **Targeting a Custom Installation Directory (`--install-dir`)**:
    By default, the installer queries system directories (`~/.local/bin`, `~/bin`, `/usr/local/bin`, or Windows Apps paths) and selects the best writable path. You can explicitly override the target destination:
    ```bash
