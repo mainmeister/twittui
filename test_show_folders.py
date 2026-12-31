@@ -191,6 +191,152 @@ class TestShowFolders(unittest.TestCase):
         self.form.show_download_complete_dialog.assert_called_once()
         self.form._show_dialog_threadsafe.assert_not_called()
 
+    def test_batch_uses_largest_available_video_below_selected_resolution(self) -> None:
+        """When the requested format is missing, choose the best lower video even if listed later."""
+        formats = [
+            {'id': 'video_small', 'type': 'video', 'url': 'https://cdn.twit.tv/ep3_small.mp4'},
+            {'id': 'video_large', 'type': 'video', 'url': 'https://cdn.twit.tv/ep3_large.mp4'},
+        ]
+        target = MockTarget({
+            'show_name': 'Security Now',
+            'title': 'Security Now 3',
+            'number': '3',
+        })
+        attempts = []
+
+        def mock_download(url, dest_path, block_size, progress_callback=None, expected_size=None):
+            attempts.append(url)
+            return True
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            self.form.get_available_resolutions = lambda target, audio_only=None: formats
+            self.form.resolve_target_media_url = lambda target, audio_only=None: formats[0]['url']
+            self.form.download_episode_file = mock_download
+            self.form.show_download_complete_dialog = MagicMock()
+            self.form._show_dialog_threadsafe = MagicMock()
+            snapshot = {
+                'base_dest_dir': tmp_dir,
+                'block_size': 8192,
+                'show_folders': False,
+                'audio_only': False,
+                'worker': self.form,
+            }
+
+            self.form.download_episodes_batch([target], preferred_resolution='video_hd', download_snapshot=snapshot)
+
+        self.assertEqual(attempts, [formats[1]['url']])
+        self.form.show_download_complete_dialog.assert_called_once()
+
+    def test_batch_does_not_fall_up_to_higher_video_resolution(self) -> None:
+        """A smaller requested format must not be replaced with a higher-quality video."""
+        higher_format = {'id': 'video_hd', 'type': 'video', 'url': 'https://cdn.twit.tv/ep4_hd.mp4'}
+        target = MockTarget({'show_name': 'Security Now', 'title': 'Security Now 4', 'number': '4'})
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            self.form.get_available_resolutions = lambda target, audio_only=None: [higher_format]
+            self.form.resolve_target_media_url = lambda target, audio_only=None: higher_format['url']
+            self.form.download_episode_file = MagicMock(return_value=True)
+            self.form.show_download_complete_dialog = MagicMock()
+            self.form._show_dialog_threadsafe = MagicMock()
+            snapshot = {
+                'base_dest_dir': tmp_dir,
+                'block_size': 8192,
+                'show_folders': False,
+                'audio_only': False,
+                'worker': self.form,
+            }
+
+            self.form.download_episodes_batch([target], preferred_resolution='video_small', download_snapshot=snapshot)
+
+        self.form.download_episode_file.assert_not_called()
+        self.form.show_download_complete_dialog.assert_not_called()
+        self.form._show_dialog_threadsafe.assert_called_once()
+        self.assertIn('Security Now 4', self.form._show_dialog_threadsafe.call_args.args[2])
+
+    def test_video_request_converts_audio_only_fallback_and_reports_missing_ffmpeg(self) -> None:
+        """Audio is staged privately and a missing FFmpeg converter is reported as incomplete."""
+        audio_format = {'id': 'video_audio', 'type': 'audio', 'url': 'https://cdn.twit.tv/ep6.mp3'}
+        target = MockTarget({
+            'show_name': 'Security Now',
+            'title': 'Security Now 6',
+            'number': '6',
+            'description': 'Episode metadata used for a generated video frame.',
+        })
+        download_paths = []
+
+        def mock_download(url, dest_path, block_size, progress_callback=None, expected_size=None):
+            download_paths.append(dest_path)
+            return True
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            self.form.get_available_resolutions = lambda target, audio_only=None: [audio_format]
+            self.form.download_episode_file = mock_download
+            self.form.show_download_complete_dialog = MagicMock()
+            self.form._show_dialog_threadsafe = MagicMock()
+            snapshot = {
+                'base_dest_dir': tmp_dir,
+                'block_size': 8192,
+                'show_folders': False,
+                'audio_only': False,
+                'worker': self.form,
+            }
+            with patch('twittui.downloader.shutil.which', return_value=None):
+                self.form.download_episodes_batch(
+                    [target], preferred_resolution='video_hd', download_snapshot=snapshot
+                )
+
+            self.assertEqual(len(download_paths), 1)
+            self.assertEqual(os.path.splitext(download_paths[0])[1], '.mp3')
+            self.assertIn('.twittui-audio-video-', download_paths[0])
+            self.assertEqual(os.listdir(tmp_dir), [])
+
+        self.form.show_download_complete_dialog.assert_not_called()
+        self.form._show_dialog_threadsafe.assert_called_once()
+        self.assertIn('ffmpeg was not found', self.form._show_dialog_threadsafe.call_args.args[2])
+
+    def test_audio_video_conversion_honors_existing_cancellation(self) -> None:
+        """A cancellation already requested prevents FFmpeg startup and output publication."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            self.form._cancel_download = True
+            converted_path, error = self.form._convert_audio_to_video(
+                os.path.join(tmp_dir, 'missing.mp3'),
+                tmp_dir,
+                os.path.join(tmp_dir, 'episode.mp4'),
+                {'title': 'Episode'},
+            )
+
+            self.assertIsNone(converted_path)
+            self.assertEqual(error, 'conversion cancelled')
+            self.assertEqual(os.listdir(tmp_dir), [])
+
+    def test_audio_only_choice_is_not_converted_to_video(self) -> None:
+        """An explicit audio selection stays audio even when audio-only mode is disabled."""
+        audio_format = {'id': 'video_audio', 'type': 'audio', 'url': 'https://cdn.twit.tv/ep5.mp3'}
+        target = MockTarget({'show_name': 'Security Now', 'title': 'Security Now 5', 'number': '5'})
+        downloaded_extensions = []
+
+        def mock_download(url, dest_path, block_size, progress_callback=None, expected_size=None):
+            downloaded_extensions.append(os.path.splitext(dest_path)[1])
+            return True
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            self.form.get_available_resolutions = lambda target, audio_only=None: [audio_format]
+            self.form.download_episode_file = mock_download
+            self.form.show_download_complete_dialog = MagicMock()
+            self.form._show_dialog_threadsafe = MagicMock()
+            snapshot = {
+                'base_dest_dir': tmp_dir,
+                'block_size': 8192,
+                'show_folders': False,
+                'audio_only': False,
+                'worker': self.form,
+            }
+
+            self.form.download_episodes_batch([target], preferred_resolution='video_audio', download_snapshot=snapshot)
+
+        self.assertEqual(downloaded_extensions, ['.mp3'])
+        self.form.show_download_complete_dialog.assert_called_once()
+
     def test_audio_download_fallback_never_uses_video(self) -> None:
         """Audio-only batches may retry and use other audio formats, but never video."""
         formats = [

@@ -139,36 +139,35 @@ sudo lxd init --auto
 
 #### 2. Building the Snap Package
 
-Execute `snapcraft` from the repository root directory:
+Use the repository build script so each package gets a fresh Snap version:
 
 ```bash
 # Standard containerized build (using Multipass or LXD container provider)
-snapcraft
+bash snap/build.sh
 
 # Alternatively, force LXD container build provider
-snapcraft --use-lxd
+bash snap/build.sh --use-lxd
 
 # Alternatively, build directly on the host (e.g. in dedicated CI/CD build environments)
-snapcraft --destructive-mode
-
-# Clean previous build artifacts and virtual parts when rebuilding
-snapcraft clean
+bash snap/build.sh --destructive-mode
 ```
 
-This compiles all dependencies, GLib schemas, GObject typelibs, and virtual environments, producing `twittui_1.1.0_<arch>.snap` (e.g., `twittui_1.1.0_amd64.snap`) in the project root directory.
+The build script cleans only the lightweight `snap-version` part before packing, leaving the application part cached. The Snap version keeps the version from `pyproject.toml` and appends a UTC timestamp plus a random identifier (for example, `1.1.0+20261230181234.a1b2c3`), within Snapcraft's 32-character limit. The resulting package is named `twittui_<generated-version>_<arch>.snap` in the project root; use the exact filename reported by Snapcraft when installing it.
+
+Avoid calling `snapcraft pack` directly when a fresh version is required: Snapcraft can reuse cached part metadata. The `snap/build.sh` wrapper refreshes that metadata before each build and forwards any supplied build options.
 
 #### 3. Installing the Snap
 
 - **Install Local Build**:
   Install the locally compiled `.snap` package using the `--dangerous` flag (required for locally built, self-signed packages):
   ```bash
-  sudo snap install --dangerous twittui_1.1.0_amd64.snap
+  sudo snap install --dangerous twittui_<generated-version>_amd64.snap
   ```
 
 - **Install for Development & Debugging** (Optional):
   To test without confinement restrictions during development:
   ```bash
-  sudo snap install --dangerous --devmode twittui_1.1.0_amd64.snap
+  sudo snap install --dangerous --devmode twittui_<generated-version>_amd64.snap
   ```
 
 
@@ -415,6 +414,8 @@ TWITPHONETICSEARCH=1
 4. Click **Download**. If prompted, choose a format for a single episode or a resolution preference for the batch. The batch runs sequentially in a background worker. Existing non-identical files may be overwritten without confirmation.
 5. Files are saved directly to your destination path (or show subfolder) with normalized, clean filenames (e.g., `This Week in Tech 1001 AI in the Fast Lane.mp4`).
 6. A completion dialog appears if at least one item succeeded, including skipped existing files; it may appear after partial cancellation. **Cancel** requests cancellation of an active download, or exits the app if none is active.
+
+When a requested video tier is unavailable, batch downloads use the highest available known tier below it; they do not substitute a higher tier. If an episode has only audio and **Audio Only** is off, TwitTUI downloads the audio privately and creates an MP4 with the show, episode, title, and description displayed over a background. This conversion requires `ffmpeg` with `drawtext` and `libx264` support (included in the Snap); if conversion is unavailable or fails, the episode is reported as failed and the temporary audio is removed.
 
 #### Club TWiT Member Features
 - Paste your unique Memberful key into the **TWIT Club URL** box.

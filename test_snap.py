@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import stat
 import subprocess
 import tempfile
@@ -61,6 +62,7 @@ class TestSnapPackaging(unittest.TestCase):
         self.assertIn("confinement: strict", content)
         self.assertIn("apps:", content)
         self.assertIn("parts:", content)
+        self.assertIn("adopt-info: snap-version", content)
 
         if yaml is not None:
             data = yaml.safe_load(content)
@@ -71,6 +73,10 @@ class TestSnapPackaging(unittest.TestCase):
             self.assertIn("twittui", data["apps"])
             self.assertIn("parts", data)
             self.assertIn("twittui", data["parts"])
+            self.assertEqual(data.get("adopt-info"), "snap-version")
+            version_part = data["parts"]["snap-version"]
+            self.assertEqual(version_part["source"], "snap/version")
+            self.assertIn("generate-version.sh", version_part["override-pull"])
 
             # Verify plugs
             plugs = data["apps"]["twittui"].get("plugs", [])
@@ -158,6 +164,84 @@ class TestSnapPackaging(unittest.TestCase):
         self.assertGreaterEqual(len(lock_lines), 10)
         for dep in lock_lines:
             self.assertIn("==", dep, f"Lockfile dependency must be pinned with '==': {dep}")
+
+    def test_snap_version_uses_project_version_and_changes_each_build(self) -> None:
+        """Generated versions retain the app version and include a unique UTC build suffix."""
+        with open(os.path.join(self.project_root, "pyproject.toml"), "rb") as f:
+            project_version = tomllib.load(f)["project"]["version"]
+
+        generator = os.path.join(self.project_root, "snap", "version", "generate-version.sh")
+        pyproject = os.path.join(self.project_root, "pyproject.toml")
+        generated_versions = [
+            subprocess.run(
+                ["sh", generator, pyproject],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            for _ in range(3)
+        ]
+
+        pattern = rf"^{re.escape(project_version)}\+\d{{14}}\.[0-9a-f]{{6}}$"
+        for version in generated_versions:
+            self.assertRegex(version, pattern)
+            self.assertLessEqual(len(version), 32)
+        self.assertEqual(len(set(generated_versions)), len(generated_versions))
+
+    def test_snap_build_script_cleans_version_part_and_forwards_options(self) -> None:
+        """Each supported build refreshes only version metadata and forwards pack options."""
+        build_script = os.path.join(self.project_root, "snap", "build.sh")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            bin_dir = os.path.join(tmp_dir, "bin")
+            os.makedirs(bin_dir)
+            log_path = os.path.join(tmp_dir, "snapcraft.log")
+            fake_snapcraft = os.path.join(bin_dir, "snapcraft")
+            with open(fake_snapcraft, "w", encoding="utf-8") as f:
+                f.write(
+                    "#!/bin/sh\n"
+                    'printf "%s\\n" "$*" >> "$FAKE_SNAPCRAFT_LOG"\n'
+                    'if [ "$1" = "clean" ] && [ "${FAIL_CLEAN:-0}" = "1" ]; then exit 23; fi\n'
+                    "exit 0\n"
+                )
+            os.chmod(fake_snapcraft, stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR)
+
+            env = os.environ.copy()
+            env["PATH"] = bin_dir + os.pathsep + env.get("PATH", "")
+            env["FAKE_SNAPCRAFT_LOG"] = log_path
+            for option in ("--use-lxd", "--destructive-mode"):
+                result = subprocess.run(
+                    ["sh", build_script, option],
+                    cwd=self.project_root,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+            with open(log_path, "r", encoding="utf-8") as f:
+                self.assertEqual(
+                    f.read().splitlines(),
+                    [
+                        "clean snap-version",
+                        "pack --use-lxd",
+                        "clean snap-version",
+                        "pack --destructive-mode",
+                    ],
+                )
+
+            with open(log_path, "w", encoding="utf-8") as f:
+                f.write("")
+            env["FAIL_CLEAN"] = "1"
+            failed_refresh = subprocess.run(
+                ["sh", build_script, "--use-lxd"],
+                cwd=self.project_root,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(failed_refresh.returncode, 23)
+            with open(log_path, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read().splitlines(), ["clean snap-version"])
 
     def test_yaml_fallback_parser_and_pyyaml_dev_dependency(self) -> None:
         """Verify the YAML fallback parser always runs (even when PyYAML is present) and pyproject declares PyYAML."""

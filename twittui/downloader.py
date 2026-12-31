@@ -5,10 +5,13 @@ from __future__ import annotations
 import asyncio
 import glob
 import hashlib
+import html
 import os
 import re
 import shutil
 import subprocess
+import tempfile
+import textwrap
 import threading
 from typing import Any
 import urllib.parse
@@ -18,6 +21,8 @@ import requests
 from twittui.logging_config import get_logger, safe_url_for_log
 
 _logger = get_logger("downloader")
+_VIDEO_RESOLUTION_RANK = {'video_hd': 3, 'video_large': 2, 'video_small': 1}
+_AUDIO_RESOLUTION_IDS = {'audio', 'video_audio', 'club_twit_audio'}
 
 
 class DownloaderMixin:
@@ -885,6 +890,149 @@ class DownloaderMixin:
 
         return None
 
+    @staticmethod
+    def _episode_metadata_text(target: Any) -> str:
+        """Build readable episode metadata for a generated audio-backed video frame."""
+        episode_data = getattr(target, 'episode_data', None)
+        if not isinstance(episode_data, dict):
+            episode_data = target if isinstance(target, dict) else {}
+
+        def _clean(value: Any) -> str:
+            if isinstance(value, dict):
+                value = value.get('name') or value.get('title') or value.get('label')
+            if not isinstance(value, (str, int, float)):
+                return ''
+            value = html.unescape(str(value))
+            value = re.sub(r'<[^>]*>', ' ', value)
+            return re.sub(r'\s+', ' ', value).strip()
+
+        show = _clean(episode_data.get('show_name') or episode_data.get('show'))
+        episode = _clean(
+            getattr(target, 'episode', None)
+            or episode_data.get('episode')
+            or episode_data.get('number')
+            or episode_data.get('episodeNumber')
+        )
+        title = _clean(getattr(target, 'title', None) or episode_data.get('title') or episode_data.get('label'))
+        description = _clean(
+            episode_data.get('description') or episode_data.get('summary') or episode_data.get('body')
+        )[:900]
+
+        metadata_lines = []
+        if show:
+            metadata_lines.append(f"Show: {show}")
+        if episode:
+            metadata_lines.append(f"Episode: {episode}")
+        if title:
+            metadata_lines.append(f"Title: {title}")
+        if description:
+            metadata_lines.append(f"Description: {description}")
+        if not metadata_lines:
+            metadata_lines.append('Episode audio')
+
+        wrapped_lines = []
+        for line in metadata_lines:
+            wrapped_lines.extend(textwrap.wrap(line, width=62, break_long_words=True) or [''])
+        if len(wrapped_lines) > 14:
+            wrapped_lines = wrapped_lines[:13] + ['…']
+        return '\n'.join(wrapped_lines)
+
+    @staticmethod
+    def _escape_ffmpeg_filter_path(path: str) -> str:
+        """Escape a filesystem path for a quoted FFmpeg filter option."""
+        return (
+            str(path).replace('\\', '\\\\').replace(':', '\\:').replace("'", "\\'")
+            .replace(',', '\\,').replace('[', '\\[').replace(']', '\\]')
+        )
+
+    def _convert_audio_to_video(
+        self,
+        audio_path: str,
+        working_dir: str,
+        final_path: str,
+        target: Any,
+    ) -> tuple[str | None, str | None]:
+        """Render episode metadata over a generated background and mux it with downloaded audio."""
+        ffmpeg = shutil.which('ffmpeg')
+        if not ffmpeg:
+            return None, 'audio-to-video conversion unavailable: ffmpeg was not found'
+        if getattr(self, '_cancel_download', False):
+            return None, 'conversion cancelled'
+
+        metadata_path = os.path.join(working_dir, 'episode-metadata.txt')
+        temporary_video_path = os.path.join(working_dir, 'metadata-video.mp4')
+        try:
+            with open(metadata_path, 'w', encoding='utf-8') as metadata_file:
+                metadata_file.write(self._episode_metadata_text(target))
+
+            filter_path = self._escape_ffmpeg_filter_path(metadata_path)
+            video_filter = (
+                f"drawtext=textfile='{filter_path}':font=Sans:fontcolor=white:fontsize=30:"
+                'line_spacing=10:x=(w-text_w)/2:y=(h-text_h)/2'
+            )
+            command = [
+                ffmpeg,
+                '-nostdin',
+                '-hide_banner',
+                '-loglevel', 'error',
+                '-y',
+                '-f', 'lavfi',
+                '-i', 'color=c=black:s=1280x720:r=25',
+                '-i', audio_path,
+                '-vf', video_filter,
+                '-map', '0:v:0',
+                '-map', '1:a:0',
+                '-c:v', 'libx264',
+                '-tune', 'stillimage',
+                '-pix_fmt', 'yuv420p',
+                '-c:a', 'aac',
+                '-b:a', '192k',
+                '-shortest',
+                '-movflags', '+faststart',
+                temporary_video_path,
+            ]
+            process = subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            self._active_download_proc = process
+            while True:
+                if getattr(self, '_cancel_download', False):
+                    self._terminate_active_download_proc()
+                    return None, 'conversion cancelled'
+                try:
+                    return_code = process.wait(timeout=0.2)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            if return_code != 0:
+                return None, f'audio-to-video conversion failed (ffmpeg exited with {return_code})'
+            if not os.path.isfile(temporary_video_path) or os.path.getsize(temporary_video_path) == 0:
+                return None, 'audio-to-video conversion failed (no output video was produced)'
+
+            destination_stem, destination_ext = os.path.splitext(final_path)
+            destination_ext = destination_ext or '.mp4'
+            suffix = 0
+            while True:
+                candidate_path = (
+                    final_path if suffix == 0 else f'{destination_stem} ({suffix}){destination_ext}'
+                )
+                try:
+                    os.link(temporary_video_path, candidate_path)
+                    return candidate_path, None
+                except FileExistsError:
+                    suffix += 1
+                except OSError as e:
+                    return None, f'audio-to-video conversion could not be published ({type(e).__name__})'
+        except OSError as e:
+            return None, f'audio-to-video conversion failed ({type(e).__name__})'
+        finally:
+            process = getattr(self, '_active_download_proc', None)
+            if process is not None and process.args and process.args[0] == ffmpeg:
+                self._active_download_proc = None
+
     def download_episodes_batch(
         self,
         targets: list,
@@ -947,7 +1095,6 @@ class DownloaderMixin:
                 target_num = getattr(target, 'episode', '')
                 target_label = f"{target_num}: {target_title}" if target_num else target_title
 
-                matched_res_dict = None
                 try:
                     available_resolutions = worker.get_available_resolutions(target, audio_only=audio_only)
                 except Exception as e:
@@ -956,30 +1103,98 @@ class DownloaderMixin:
 
                 selected_url = getattr(target, 'selected_media_url', None)
                 selected_resolution = getattr(target, 'selected_resolution', None)
+                requested_resolution = selected_resolution if selected_url else preferred_resolution
+                selected_url_resolution = next(
+                    (r for r in available_resolutions if r.get('url') == selected_url),
+                    None,
+                ) if selected_url else None
+                requested_audio = (
+                    requested_resolution in _AUDIO_RESOLUTION_IDS
+                    or (isinstance(requested_resolution, str) and requested_resolution.startswith('audio_'))
+                    or audio_only
+                )
+                if (
+                    selected_url_resolution
+                    and selected_url_resolution.get('type') == 'audio'
+                    and requested_resolution not in _VIDEO_RESOLUTION_RANK
+                ):
+                    requested_audio = True
+                if requested_audio:
+                    requested_type = 'audio'
+                elif requested_resolution in _VIDEO_RESOLUTION_RANK or requested_resolution in {
+                    'video', 'video_hd', 'video_large', 'video_small', 'club_twit_video', 'club_twit'
+                }:
+                    requested_type = 'video'
+                else:
+                    requested_type = 'video'
+
+                video_resolutions = [r for r in available_resolutions if r.get('type') == 'video']
+                audio_resolutions = [r for r in available_resolutions if r.get('type') == 'audio']
+                matched_res_dict = selected_url_resolution
                 if selected_url:
                     media_url = selected_url
+                elif requested_resolution in _VIDEO_RESOLUTION_RANK:
+                    requested_rank = _VIDEO_RESOLUTION_RANK[requested_resolution]
+                    eligible_video = [
+                        r for r in video_resolutions
+                        if _VIDEO_RESOLUTION_RANK.get(r.get('id'), 0) <= requested_rank
+                        and _VIDEO_RESOLUTION_RANK.get(r.get('id'), 0) > 0
+                    ]
+                    eligible_video.sort(key=lambda r: _VIDEO_RESOLUTION_RANK[r.get('id')], reverse=True)
+                    if eligible_video:
+                        matched_res_dict = eligible_video[0]
+                        media_url = matched_res_dict.get('url')
+                    elif audio_resolutions:
+                        matched_res_dict = audio_resolutions[0]
+                        media_url = matched_res_dict.get('url')
+                    else:
+                        resolved_audio = worker.resolve_target_media_url(target, audio_only=True)
+                        if resolved_audio and worker.is_audio_url(resolved_audio):
+                            media_url = resolved_audio
+                        else:
+                            media_url = None
+                elif requested_type == 'audio':
                     matched_res_dict = next(
-                        (r for r in available_resolutions if r.get('url') == media_url),
+                        (r for r in available_resolutions if r.get('id') == requested_resolution and r.get('type') == 'audio'),
+                        None,
+                    ) or (audio_resolutions[0] if audio_resolutions else None)
+                    media_url = (matched_res_dict.get('url') if matched_res_dict else None) or worker.resolve_target_media_url(
+                        target, audio_only=True
+                    )
+                    if media_url and matched_res_dict is None:
+                        matched_res_dict = next((r for r in available_resolutions if r.get('url') == media_url), None)
+                elif requested_resolution:
+                    matched_res_dict = next(
+                        (r for r in available_resolutions if r.get('id') == requested_resolution),
                         None,
                     )
-                elif preferred_resolution:
-                    matched_res_dict = next(
-                        (r for r in available_resolutions if r.get('id') == preferred_resolution),
-                        None,
-                    )
-                    if matched_res_dict is None and preferred_resolution not in {
+                    if matched_res_dict is None and requested_resolution not in {
                         'club_twit_video', 'club_twit_audio', 'club_twit'
                     }:
                         matched_res_dict = next(
-                            (r for r in available_resolutions if r.get('type') == preferred_resolution),
+                            (r for r in available_resolutions if r.get('type') == requested_resolution),
                             None,
                         )
-                    media_url = (matched_res_dict['url'] if matched_res_dict else None) or worker.resolve_target_media_url(target, audio_only=audio_only)
+                    if matched_res_dict is None and video_resolutions:
+                        matched_res_dict = video_resolutions[0]
+                    if matched_res_dict is None and audio_resolutions:
+                        matched_res_dict = audio_resolutions[0]
+                    media_url = (matched_res_dict.get('url') if matched_res_dict else None) or worker.resolve_target_media_url(
+                        target, audio_only=False
+                    )
+                    if media_url and matched_res_dict is None:
+                        matched_res_dict = next((r for r in available_resolutions if r.get('url') == media_url), None)
                 else:
-                    media_url = worker.resolve_target_media_url(target, audio_only=audio_only)
+                    if video_resolutions:
+                        matched_res_dict = video_resolutions[0]
+                        media_url = matched_res_dict.get('url')
+                    elif not audio_only and audio_resolutions:
+                        matched_res_dict = audio_resolutions[0]
+                        media_url = matched_res_dict.get('url')
+                    else:
+                        media_url = worker.resolve_target_media_url(target, audio_only=audio_only)
                     matched_res_dict = next(
-                        (r for r in available_resolutions if r.get('url') == media_url),
-                        None,
+                        (r for r in available_resolutions if r.get('url') == media_url), matched_res_dict
                     )
 
                 if not media_url:
@@ -1003,88 +1218,119 @@ class DownloaderMixin:
                 selected_type = matched_res_dict.get('type') if isinstance(matched_res_dict, dict) else None
                 if selected_type not in {'audio', 'video'}:
                     selected_type = 'audio' if worker.is_audio_url(media_url) else 'video'
-                    requested_resolution = selected_resolution if selected_url else preferred_resolution
-                    if requested_resolution in {'audio', 'video_audio', 'club_twit_audio'}:
-                        requested_type = 'audio'
-                    elif requested_resolution in {'video', 'video_hd', 'video_large', 'video_small', 'club_twit_video'}:
-                        requested_type = 'video'
-                    elif audio_only:
-                        requested_type = 'audio'
-                    else:
-                        requested_type = None
-                    if requested_type and selected_type != requested_type:
-                        failed_episodes.append(f"{target_label}: selected {requested_type} format URL was unavailable")
-                        batch_pct = ((idx_0 + 1) / total_targets) * 100.0
-                        self.update_progress(batch_pct, 100.0)
-                        continue
-                    if requested_type:
-                        selected_type = requested_type
+                conversion_requested = not audio_only and requested_type == 'video' and selected_type == 'audio'
 
                 candidate_formats = [(media_url, matched_res_dict)]
                 seen_urls = {media_url}
-                for resolution in available_resolutions:
+                if requested_type == 'video' and requested_resolution in _VIDEO_RESOLUTION_RANK:
+                    requested_rank = _VIDEO_RESOLUTION_RANK[requested_resolution]
+                    alternate_resolutions = [
+                        r for r in video_resolutions
+                        if _VIDEO_RESOLUTION_RANK.get(r.get('id'), 0) > 0
+                        and _VIDEO_RESOLUTION_RANK[r.get('id')] <= requested_rank
+                    ]
+                    alternate_resolutions.sort(key=lambda r: _VIDEO_RESOLUTION_RANK[r.get('id')], reverse=True)
+                elif conversion_requested:
+                    alternate_resolutions = audio_resolutions
+                else:
+                    alternate_resolutions = available_resolutions
+                for resolution in alternate_resolutions:
                     candidate_url = resolution.get('url')
                     if (
                         candidate_url
                         and candidate_url not in seen_urls
-                        and resolution.get('type') == selected_type
+                        and resolution.get('type') == ('audio' if conversion_requested else selected_type)
                     ):
                         candidate_formats.append((candidate_url, resolution))
                         seen_urls.add(candidate_url)
 
                 success = False
                 successful_filename = ''
-                for candidate_idx, (candidate_url, candidate_resolution) in enumerate(candidate_formats):
-                    attempts_for_candidate = 2 if candidate_idx == 0 else 1
-                    filename = worker.determine_download_filename(target, candidate_url)
-                    dest_filepath = os.path.join(item_dest_dir, filename)
-                    expected_size = self._extract_expected_byte_size(
-                        target, media_url=candidate_url, matched_resolution=candidate_resolution
-                    )
-                    for attempt_idx in range(attempts_for_candidate):
-                        if getattr(self, '_cancel_download', False):
-                            break
-
-                        sanitized_log_url = safe_url_for_log(candidate_url)
-                        _logger.info(
-                            f"[{idx_0 + 1}/{total_targets}] Downloading '{target_title}' -> {dest_filepath} "
-                            f"from {sanitized_log_url} (attempt {attempt_idx + 1}/{attempts_for_candidate})"
+                conversion_error = None
+                conversion_working_dir = None
+                conversion_audio_path = None
+                conversion_source_filename = ''
+                if conversion_requested:
+                    try:
+                        conversion_working_dir = tempfile.TemporaryDirectory(
+                            prefix='.twittui-audio-video-', dir=item_dest_dir
                         )
+                    except OSError as e:
+                        conversion_error = f'audio-to-video conversion could not start ({type(e).__name__})'
 
-                        def _item_progress(downloaded_bytes: int, total_bytes: int, item_idx=idx_0):
-                            if total_bytes > 0:
-                                item_frac = min(1.0, max(0.0, downloaded_bytes / total_bytes))
+                try:
+                    if not conversion_error:
+                        for candidate_idx, (candidate_url, candidate_resolution) in enumerate(candidate_formats):
+                            attempts_for_candidate = 2 if candidate_idx == 0 else 1
+                            filename = worker.determine_download_filename(target, candidate_url)
+                            if conversion_requested:
+                                dest_filepath = os.path.join(conversion_working_dir.name, filename)
                             else:
-                                item_frac = 0.0
-                            batch_pct = ((item_idx + item_frac) / total_targets) * 100.0
-                            self.update_progress(batch_pct, 100.0)
+                                dest_filepath = os.path.join(item_dest_dir, filename)
+                            expected_size = self._extract_expected_byte_size(
+                                target, media_url=candidate_url, matched_resolution=candidate_resolution
+                            )
+                            for attempt_idx in range(attempts_for_candidate):
+                                if getattr(self, '_cancel_download', False):
+                                    break
 
-                        self._last_downloaded_path = None
-                        try:
-                            success = self.download_episode_file(
-                                candidate_url,
-                                dest_filepath,
-                                block_size,
-                                progress_callback=_item_progress,
-                                expected_size=expected_size,
-                            )
-                        except Exception as e:
-                            _logger.warning(
-                                "Download attempt failed for '%s' (%s)", target_title, type(e).__name__
-                            )
-                            success = False
+                                sanitized_log_url = safe_url_for_log(candidate_url)
+                                _logger.info(
+                                    f"[{idx_0 + 1}/{total_targets}] Downloading '{target_title}' -> {dest_filepath} "
+                                    f"from {sanitized_log_url} (attempt {attempt_idx + 1}/{attempts_for_candidate})"
+                                )
 
-                        if success:
-                            successful_filename = (
-                                os.path.basename(self._last_downloaded_path)
-                                if self._last_downloaded_path
-                                else filename
+                                def _item_progress(downloaded_bytes: int, total_bytes: int, item_idx=idx_0):
+                                    if total_bytes > 0:
+                                        item_frac = min(1.0, max(0.0, downloaded_bytes / total_bytes))
+                                    else:
+                                        item_frac = 0.0
+                                    batch_pct = ((item_idx + item_frac) / total_targets) * 100.0
+                                    self.update_progress(batch_pct, 100.0)
+
+                                self._last_downloaded_path = None
+                                try:
+                                    success = self.download_episode_file(
+                                        candidate_url,
+                                        dest_filepath,
+                                        block_size,
+                                        progress_callback=_item_progress,
+                                        expected_size=expected_size,
+                                    )
+                                except Exception as e:
+                                    _logger.warning(
+                                        "Download attempt failed for '%s' (%s)", target_title, type(e).__name__
+                                    )
+                                    success = False
+
+                                if success:
+                                    saved_path = self._last_downloaded_path or dest_filepath
+                                    if conversion_requested:
+                                        conversion_audio_path = saved_path
+                                        conversion_source_filename = filename
+                                    else:
+                                        successful_filename = os.path.basename(saved_path)
+                                    break
+                                if getattr(self, '_cancel_download', False):
+                                    break
+                            if success or getattr(self, '_cancel_download', False):
+                                break
+
+                        if success and conversion_requested:
+                            video_filename = f"{os.path.splitext(conversion_source_filename)[0]}.mp4"
+                            video_path = os.path.join(item_dest_dir, video_filename)
+                            converted_path, conversion_error = self._convert_audio_to_video(
+                                conversion_audio_path,
+                                conversion_working_dir.name,
+                                video_path,
+                                target,
                             )
-                            break
-                        if getattr(self, '_cancel_download', False):
-                            break
-                    if success or getattr(self, '_cancel_download', False):
-                        break
+                            success = converted_path is not None
+                            if success:
+                                successful_filename = os.path.basename(converted_path)
+                finally:
+                    if conversion_working_dir is not None:
+                        conversion_working_dir.cleanup()
 
                 if success:
                     if show_folders_enabled:
@@ -1101,7 +1347,8 @@ class DownloaderMixin:
                     )
                     break
                 else:
-                    failed_episodes.append(f"{target_label}: all available formats failed")
+                    failure_reason = conversion_error or 'all available formats failed'
+                    failed_episodes.append(f"{target_label}: {failure_reason}")
 
                 batch_pct = ((idx_0 + 1) / total_targets) * 100.0
                 self.update_progress(batch_pct, 100.0)

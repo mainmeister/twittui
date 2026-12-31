@@ -1,6 +1,6 @@
 name: twittui
 base: core24
-version: '1.1.0'
+adopt-info: snap-version
 summary: TWiT.tv Terminal & Desktop Media Browser
 description: |
   TwitTUI is an efficiency-focused, cross-platform media client for browsing,
@@ -16,7 +16,7 @@ icon: snap/gui/twittui.png
 environment:
   PATH: ${SNAP}/bin:${SNAP}/usr/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
   PYTHONPATH: ${SNAP}/lib/python3.12/site-packages:${SNAP}/lib/python3.14/site-packages:${SNAP}/lib/python3.10/site-packages:${SNAP}/usr/lib/python3/dist-packages:${SNAP}:${PYTHONPATH}
-  LD_LIBRARY_PATH: ${SNAP}/usr/lib/${CRAFT_ARCH_TRIPLET_BUILD_FOR}:${SNAP}/usr/lib:${SNAP}/usr/lib/${CRAFT_ARCH_TRIPLET_BUILD_FOR}/pulseaudio:${LD_LIBRARY_PATH}
+  LD_LIBRARY_PATH: ${SNAP}/usr/lib/${CRAFT_ARCH_TRIPLET_BUILD_FOR}:${SNAP}/usr/lib:${SNAP}/usr/lib/${CRAFT_ARCH_TRIPLET_BUILD_FOR}/pulseaudio:${SNAP}/usr/lib/${CRAFT_ARCH_TRIPLET_BUILD_FOR}/blas:${SNAP}/usr/lib/${CRAFT_ARCH_TRIPLET_BUILD_FOR}/lapack:${LD_LIBRARY_PATH}
   GI_TYPELIB_PATH: ${SNAP}/usr/lib/${CRAFT_ARCH_TRIPLET_BUILD_FOR}/girepository-1.0:${SNAP}/usr/lib/girepository-1.0:${GI_TYPELIB_PATH}
   XDG_DATA_DIRS: ${SNAP}/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
   GDK_PIXBUF_MODULEDIR: ${SNAP}/usr/lib/${CRAFT_ARCH_TRIPLET_BUILD_FOR}/gdk-pixbuf-2.0/2.10.0/loaders
@@ -59,6 +59,13 @@ slots:
     name: org.beeware.twittui
 
 parts:
+  snap-version:
+    plugin: nil
+    source: snap/version
+    override-pull: |
+      craftctl default
+      version="$(sh "$CRAFT_PART_SRC/generate-version.sh" "$CRAFT_PROJECT_DIR/pyproject.toml")"
+      craftctl set version="$version"
   twittui:
     plugin: nil
     source: .
